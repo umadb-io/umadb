@@ -687,12 +687,6 @@ impl<A: AsyncStreamBackend + ?Sized> SyncStreamEngine<A> {
         }
         Ok(self.buffer.drain(..).collect())
     }
-
-    /// Centralized stop routine
-    pub fn engine_stop(&mut self) {
-        self.finished = true;
-        self.async_resp.cancel();
-    }
 }
 
 pub struct SyncClientReadResponse {
@@ -742,7 +736,7 @@ impl DcbReadResponseSync for SyncClientReadResponse {
     }
 
     fn cancel(&mut self) {
-        self.engine.engine_stop();
+        self.engine.async_resp.cancel();
     }
 
     fn next_timeout(&mut self, timeout: Duration) -> Option<DcbResult<DcbSequencedEvent>> {
