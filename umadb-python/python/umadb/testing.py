@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
@@ -65,18 +66,23 @@ def _drain_remaining_output(stdout: TextIO | None, log_path: Path) -> None:
         pass
 
 
+@dataclass(frozen=True)
+class UmaDbServer:
+    url: str
+    process: subprocess.Popen[str]
+
+
 @contextmanager
-def umadb_server_url() -> Iterator[str]:
-    """Start a temporary UmaDB server on an ephemeral port and yield its URI."""
+def umadb_server() -> Iterator[UmaDbServer]:
+    """Start a temporary UmaDB server on an ephemeral port and yield the subprocess and URL."""
     with tempfile.TemporaryDirectory() as tmpdir:
         db_path = Path(tmpdir) / "test_data.db"
         log_path = Path(tmpdir) / "umadb.log"
 
-        with log_path.open("w+") as log_file:
-            if sys.platform == "win32":
-                creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
-            else:
-                creationflags = 0
+        if sys.platform == "win32":
+            creationflags = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            creationflags = 0
 
         process = subprocess.Popen(
             [
@@ -114,7 +120,7 @@ def umadb_server_url() -> Iterator[str]:
             with socket.create_connection((host, port), timeout=2.0):
                 pass
 
-            yield f"http://{listen_addr}"
+            yield UmaDbServer(f"http://{listen_addr}", process)
         finally:
             if process.poll() is None:
                 if sys.platform == "win32":
@@ -130,6 +136,13 @@ def umadb_server_url() -> Iterator[str]:
                 drainer.join(timeout=1)
             if process.stdout is not None:
                 process.stdout.close()
+
+
+@contextmanager
+def umadb_server_url() -> Iterator[str]:
+    """Start a temporary UmaDB server on an ephemeral port and yield its URI."""
+    with umadb_server() as server:
+        yield  server.url
 
 
 @contextmanager

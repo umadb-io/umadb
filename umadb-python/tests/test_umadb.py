@@ -3,6 +3,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -11,6 +12,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from unittest.case import skipIf
 from uuid import uuid4
 
 from umadb import (
@@ -27,7 +29,7 @@ from umadb import (
     CancelledByUserError,
     ServingStatus,
 )
-from umadb.testing import umadb_client, umadb_server_url
+from umadb.testing import umadb_client, umadb_server_url, umadb_server
 
 
 class TestUmaDbClient(unittest.TestCase):
@@ -57,6 +59,7 @@ class TestUmaDbClient(unittest.TestCase):
         self.assertIn("http://127.0.0.1", self.client.url)
         self.assertIn(self.client.url, repr(self.client))
 
+    @skipIf(sys.platform == "win32", reason="Cannot interrupt Windows process like POSIX")
     def test_interrupt_stream_response_on_main_thread_next(self) -> None:
         subscription = self.client.subscribe(query=Query([QueryItem(tags=[str(uuid4())])]))
 
@@ -70,6 +73,7 @@ class TestUmaDbClient(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             next(subscription)
 
+    @skipIf(sys.platform == "win32", reason="Cannot interrupt Windows process like POSIX")
     def test_interrupt_stream_response_on_main_thread_next_batch(self) -> None:
         subscription = self.client.subscribe(query=Query([QueryItem(tags=[str(uuid4())])]))
 
@@ -142,6 +146,7 @@ class TestUmaDbClient(unittest.TestCase):
         with self.assertRaises(CancelledByUserError):
             next(subscription)
 
+    @skipIf(sys.platform == "win32", reason="Cannot interrupt Windows process like POSIX")
     def test_sigint_handler_cancels_all_stream_responses_does_not_raise_keyboard_interrupt(self) -> None:
         subscription = self.client.subscribe(query=Query([QueryItem(tags=[str(uuid4())])]))
 
@@ -166,6 +171,7 @@ class TestUmaDbClient(unittest.TestCase):
             sigint_thread.join()
             signal.signal(signal.SIGINT, original_handler)
 
+    @skipIf(sys.platform == "win32", reason="Cannot interrupt Windows process like POSIX")
     def test_sigint_handler_cancels_all_stream_responses_does_raise_keyboard_interrupt(self) -> None:
         subscription = self.client.subscribe(query=Query([QueryItem(tags=[str(uuid4())])]))
 
@@ -191,6 +197,7 @@ class TestUmaDbClient(unittest.TestCase):
             sigint_thread.join()
             signal.signal(signal.SIGINT, original_handler)
 
+    @skipIf(sys.platform == "win32", reason="Cannot interrupt Windows process like POSIX")
     def test_default_python_sigint_handler_with_threaded_stream_responses(self) -> None:
         def kill_after_one_second() -> None:
             time.sleep(1)
@@ -686,18 +693,15 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
                 next(watch)
 
     def test_watch_health_next_after_server_sigint(self) -> None:
-        port = _get_free_port()
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = os.path.join(tmp, "test.db")
-            with _start_server(port, db_path) as proc:
-                client = Client(f"http://127.0.0.1:{port}")
+        with umadb_server() as server:
+            with Client(server.url) as client:
                 watch = client.watch_health()
 
                 # Wait for the server to be running.
                 self.assertEqual(next(watch), ServingStatus.SERVING)
 
                 # Interrupt the server.
-                proc.send_signal(signal.SIGINT)
+                server.process.send_signal(signal.SIGINT)
 
                 # After interrupt, the watch stream should immediately yield
                 # a "not serving" status and then end (StopIteration).
@@ -706,57 +710,18 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
                     next(watch)
 
     def test_watch_health_next_after_server_process_killed(self) -> None:
-        port = _get_free_port()
-        with tempfile.TemporaryDirectory() as tmp:
-            db_path = os.path.join(tmp, "test.db")
-            with _start_server(port, db_path) as proc:
-                client = Client(f"http://127.0.0.1:{port}")
+        with umadb_server() as server:
+            with Client(server.url) as client:
                 watch = client.watch_health()
 
+                # Wait for the server to be running.
                 self.assertEqual(next(watch), ServingStatus.SERVING)
 
-                proc.kill()
+                # Kill the server.
+                server.process.kill()
                 # proc.wait(timeout=3)
 
                 # After a hard kill the connection is severed abruptly,
                 # so the watch stream should raise TransportError.
                 with self.assertRaises(TransportError):
                     next(watch)
-
-def _get_free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
-
-
-@contextmanager
-def _start_server(port: int, db_path: str) -> Iterator[subprocess.Popen[bytes]]:
-    """Start a UmaDB server as a subprocess and wait until it is ready."""
-    repo_root = Path(__file__).resolve().parents[2]
-    umadb_bin = repo_root / "target" / "debug" / "umadb"
-
-    with subprocess.Popen(
-            [umadb_bin, "--db-path", db_path, "--listen", f"127.0.0.1:{port}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-    ) as proc:
-        try:
-            # Wait for the server to accept connections.
-            for _ in range(80):  # up to ~4s
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                        break
-                except OSError:
-                    time.sleep(0.05)
-            else:
-                proc.kill()
-                stdout, stderr = proc.communicate()
-                raise RuntimeError(
-                    f"server did not start in time: {stdout.decode()} {stderr.decode()}"
-                )
-
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-
