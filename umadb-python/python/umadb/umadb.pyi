@@ -199,6 +199,8 @@ class HealthWatch:
         After calling `cancel()`, iterating over this health watch will raise
         a CancelledByUserError.
         """
+    def __enter__(self) -> typing.Any: ...
+    def __exit__(self, exc_type: typing.Any, exc_val: typing.Any, exc_tb: typing.Any, /) -> builtins.bool: ...
 
 class IntegrityError(builtins.ValueError):
     ...
@@ -247,6 +249,8 @@ class ReadResponse:
         `cancel_all_stream_responses()`, this only affects this particular
         `ReadResponse`.
         """
+    def __enter__(self) -> typing.Any: ...
+    def __exit__(self, exc_type: typing.Any, exc_val: typing.Any, exc_tb: typing.Any, /) -> builtins.bool: ...
 
 @typing.final
 class SequencedEvent:
@@ -284,6 +288,8 @@ class Subscription:
         `cancel_all_stream_responses()`, this only affects this particular
         `Subscription`.
         """
+    def __enter__(self) -> typing.Any: ...
+    def __exit__(self, exc_type: typing.Any, exc_val: typing.Any, exc_tb: typing.Any, /) -> builtins.bool: ...
 
 @typing.final
 class TrackingInfo:

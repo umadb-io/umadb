@@ -375,6 +375,23 @@ impl ReadResponse {
         drop(slf);
         py.detach(move || inner.lock().cancel());
     }
+
+    fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        slf.into_bound_py_any(py)
+    }
+
+    #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
+    #[allow(unused_variables)]
+    fn __exit__(
+        slf: PyRefMut<'_, Self>,
+        py: Python<'_>,
+        exc_type: &Bound<'_, PyAny>,
+        exc_val: &Bound<'_, PyAny>,
+        exc_tb: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        Self::cancel(slf, py);
+        Ok(false)
+    }
 }
 
 /// Python iterator over sequenced events
@@ -460,6 +477,23 @@ impl Subscription {
         drop(slf);
         py.detach(move || inner.lock().cancel());
     }
+
+    fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        slf.into_bound_py_any(py)
+    }
+
+    #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
+    #[allow(unused_variables)]
+    fn __exit__(
+        slf: PyRefMut<'_, Self>,
+        py: Python<'_>,
+        exc_type: &Bound<'_, PyAny>,
+        exc_val: &Bound<'_, PyAny>,
+        exc_tb: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        Self::cancel(slf, py);
+        Ok(false)
+    }
 }
 
 /// Health check serving status.
@@ -533,6 +567,23 @@ impl HealthWatch {
         let inner = slf.inner.clone();
         drop(slf);
         py.detach(move || inner.lock().cancel());
+    }
+
+    fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        slf.into_bound_py_any(py)
+    }
+
+    #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
+    #[allow(unused_variables)]
+    fn __exit__(
+        slf: PyRefMut<'_, Self>,
+        py: Python<'_>,
+        exc_type: &Bound<'_, PyAny>,
+        exc_val: &Bound<'_, PyAny>,
+        exc_tb: &Bound<'_, PyAny>,
+    ) -> PyResult<bool> {
+        Self::cancel(slf, py);
+        Ok(false)
     }
 }
 

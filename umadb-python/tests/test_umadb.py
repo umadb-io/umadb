@@ -659,6 +659,76 @@ class TestBasicUsage(unittest.TestCase):
         with self.assertRaises(IntegrityError):
             self.client.append(events, tracking_info=tracking_info)
 
+    def test_read_cancel(self) -> None:
+        self._append_sample_events()
+        events = self.client.read()
+        next(events)
+        events.cancel()
+        with self.assertRaises(CancelledByUserError):
+            next(events)
+
+        # Check we get a clean exit when read response is fully consumed.
+        events = self.client.read()
+        try:
+            while True:
+                next(events)
+        except StopIteration:
+            pass
+        events.cancel()
+        with self.assertRaises(StopIteration):
+            next(events)
+
+    def test_subscription_cancel(self) -> None:
+        self._append_sample_events()
+        subscription = self.client.subscribe()
+        next(subscription)
+        subscription.cancel()
+        with self.assertRaises(CancelledByUserError):
+            next(subscription)
+
+    def test_health_watch_cancel(self) -> None:
+        health_watch = self.client.watch_health()
+        next(health_watch)
+        health_watch.cancel()
+        with self.assertRaises(CancelledByUserError):
+            next(health_watch)
+
+    def test_read_context_manager(self) -> None:
+        self._append_sample_events()
+        with self.client.read() as events:
+            next(events)
+
+        with self.assertRaises(CancelledByUserError):
+            next(events)
+
+        # Check we get a clean exit when read response is fully consumed.
+        with self.client.read() as events:
+            try:
+                while True:
+                    next(events)
+            except StopIteration:
+                pass
+
+        with self.assertRaises(StopIteration):
+            next(events)
+
+
+    def test_subscription_context_manager(self) -> None:
+        self._append_sample_events()
+        with self.client.subscribe() as subscription:
+            next(subscription)
+
+        with self.assertRaises(CancelledByUserError):
+            next(subscription)
+
+    def test_health_watch_context_manager(self) -> None:
+        with self.client.watch_health() as health_watch:
+            next(health_watch)
+
+        with self.assertRaises(CancelledByUserError):
+            next(health_watch)
+
+
 
 class TestHealthCheckServerShutdown(unittest.TestCase):
     """Tests that verify health-check behaviour after the server is shut down."""
