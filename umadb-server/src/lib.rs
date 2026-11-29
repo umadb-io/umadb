@@ -227,10 +227,10 @@ fn raise_open_file_limit_inner() {
         }
         let previous = lim.rlim_cur;
         if lim.rlim_max != libc::RLIM_INFINITY && previous >= lim.rlim_max {
-            println!(
-                "UmaDB open-file limit: soft {previous} already at hard limit {}",
-                lim.rlim_max
-            );
+            // println!(
+            //     "UmaDB open-file limit: soft {previous} already at hard limit {}",
+            //     lim.rlim_max
+            // );
             return;
         }
         // Prefer the hard limit. When the hard limit is "unlimited" (common on
@@ -252,13 +252,13 @@ fn raise_open_file_limit_inner() {
                 rlim_max: lim.rlim_max,
             };
             if libc::setrlimit(libc::RLIMIT_NOFILE, &new) == 0 {
-                println!("UmaDB raised open-file limit: soft {previous} -> {target}");
+                // println!("UmaDB raised open-file limit: soft {previous} -> {target}");
                 return;
             }
         }
         if !attempted {
             // Soft limit is already at least as high as anything we'd set.
-            println!("UmaDB open-file limit: soft {previous} is already sufficient");
+            // println!("UmaDB open-file limit: soft {previous} is already sufficient");
             return;
         }
         eprintln!(
