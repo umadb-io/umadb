@@ -15,6 +15,9 @@ umadb-server = { path = "../umadb-server", version = "0.7.15" }
 clap = { version = "4.6", features = ["derive", "env"] }
 tokio = { workspace = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
+
 [[bin]]
 name = "umadb"
 path = "src/bin/umadb.rs"

@@ -747,18 +747,11 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
             watch = client.watch_health()
             self.assertEqual(next(watch), ServingStatus.SERVING)
 
-        if sys.platform == "win32":
-            # Exiting umadb_server() terminates process abruptly.
-            with self.assertRaises(TransportError):
-                next(watch)
-        else:
-            # Exiting umadb_server() sends SIGINT and waits for shutdown.
-            # After graceful shutdown, the stream yields NOT_SERVING then ends.
-            self.assertEqual(next(watch), ServingStatus.NOT_SERVING)
-            with self.assertRaises(StopIteration):
-                next(watch)
+        # After graceful shutdown, the stream yields NOT_SERVING then ends.
+        self.assertEqual(next(watch), ServingStatus.NOT_SERVING)
+        with self.assertRaises(StopIteration):
+            next(watch)
 
-    @skipIf(sys.platform == "win32", reason="On Windows this just duplicates test_next_health_watch_after_server_exit")
     def test_next_health_watch_after_server_kill(self) -> None:
         with umadb_server() as server:
             with Client(server.url) as client:

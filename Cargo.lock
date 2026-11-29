@@ -3212,6 +3212,7 @@ name = "umadb"
 version = "0.7.15"
 dependencies = [
  "clap",
+ "libc",
  "tokio",
  "umadb-server",
 ]

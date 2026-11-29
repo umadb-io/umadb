@@ -1,5 +1,5 @@
 use clap::{CommandFactory, FromArgMatches, Parser};
-use std::io::IsTerminal;
+use std::io::{IsTerminal, Read};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use umadb_server::{
@@ -257,9 +257,50 @@ fn print_banner() {
     println!();
 }
 
+fn spawn_stdin_eof_watcher() -> Option<oneshot::Receiver<()>> {
+    if !stdin_open_at_startup() {
+        return None;
+    }
+
+    let (tx, rx) = oneshot::channel::<()>();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        loop {
+            match std::io::stdin().read(&mut buf) {
+                Ok(0) => {
+                    // EOF reached: stdin was closed.
+                    let _ = tx.send(());
+                    break;
+                }
+                Ok(_) => {
+                    // Drain any bytes sent to stdin and keep waiting for EOF.
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    let _ = tx.send(());
+                    break;
+                }
+            }
+        }
+    });
+
+    Some(rx)
+}
+
 fn spawn_shutdown_on_signal() -> (oneshot::Receiver<()>, JoinHandle<()>) {
     let (tx, rx) = oneshot::channel::<()>();
+    let stdin_eof_rx = spawn_stdin_eof_watcher();
+
     let task = tokio::spawn(async move {
+        let wait_for_stdin_eof = async {
+            match stdin_eof_rx {
+                Some(rx) => {
+                    let _ = rx.await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+
         #[cfg(unix)]
         {
             use tokio::signal;
@@ -269,16 +310,128 @@ fn spawn_shutdown_on_signal() -> (oneshot::Receiver<()>, JoinHandle<()>) {
             tokio::select! {
                 _ = signal::ctrl_c() => {}
                 _ = sigterm.recv() => {}
+                _ = wait_for_stdin_eof => {}
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let _ = tokio::signal::ctrl_c().await;
+            use tokio::signal;
+            use tokio::signal::windows;
+            let mut ctrl_break =
+                windows::ctrl_break().expect("failed to register CTRL_BREAK handler");
+            let mut ctrl_close =
+                windows::ctrl_close().expect("failed to register CTRL_CLOSE handler");
+            let mut ctrl_shutdown =
+                windows::ctrl_shutdown().expect("failed to register CTRL_SHUTDOWN handler");
+            let mut ctrl_logoff =
+                windows::ctrl_logoff().expect("failed to register CTRL_LOGOFF handler");
+            tokio::select! {
+                _ = signal::ctrl_c() => {}
+                _ = ctrl_break.recv() => {}
+                _ = ctrl_close.recv() => {}
+                _ = ctrl_shutdown.recv() => {}
+                _ = ctrl_logoff.recv() => {}
+                _ = wait_for_stdin_eof => {}
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = wait_for_stdin_eof => {}
+            }
         }
         let _ = tx.send(());
     });
 
     (rx, task)
+}
+
+/// Returns `true` if `stdin` appears open/active at startup (not already at EOF/closed),
+/// without blocking when a pipe has no bytes available yet.
+fn stdin_open_at_startup() -> bool {
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return true;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let fd = stdin.as_raw_fd();
+        unsafe {
+            let flags = libc::fcntl(fd, libc::F_GETFL);
+            if flags < 0 {
+                return false;
+            }
+            let was_nonblocking = (flags & libc::O_NONBLOCK) != 0;
+            if !was_nonblocking && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
+                return true;
+            }
+
+            let mut buf = [0u8; 1];
+            let n = libc::read(fd, buf.as_mut_ptr().cast(), buf.len());
+
+            if !was_nonblocking {
+                let _ = libc::fcntl(fd, libc::F_SETFL, flags);
+            }
+
+            if n > 0 {
+                // Note: if bytes were already buffered in the pipe/file and consumed here,
+                // be aware that this tiny probe read 1 byte. For EOF-only signaling in tests
+                // (where nothing is written until closing stdin), n == 0 means EOF and
+                // EAGAIN/EWOULDBLOCK means open with nothing available yet.
+                true
+            } else if n == 0 {
+                false
+            } else {
+                let err = std::io::Error::last_os_error();
+                matches!(
+                    err.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                )
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        // On Windows, PeekNamedPipe can check whether a pipe is open or already broken/closed
+        // without blocking or consuming bytes.
+        unsafe extern "system" {
+            fn PeekNamedPipe(
+                hNamedPipe: *mut core::ffi::c_void,
+                lpBuffer: *mut core::ffi::c_void,
+                nBufferSize: u32,
+                lpBytesRead: *mut u32,
+                lpTotalBytesAvail: *mut u32,
+                lpBytesLeftThisMessage: *mut u32,
+            ) -> i32;
+        }
+
+        let handle = stdin.as_raw_handle() as *mut core::ffi::c_void;
+        if handle.is_null() {
+            return false;
+        }
+        let mut avail = 0u32;
+        let ok = unsafe {
+            PeekNamedPipe(
+                handle,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut avail,
+                std::ptr::null_mut(),
+            )
+        };
+        ok != 0
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
 }
 
 #[cfg(test)]

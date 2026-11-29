@@ -94,6 +94,7 @@ def umadb_server() -> Iterator[UmaDbServer]:
                 "--listen",
                 "127.0.0.1:0",
             ],
+            stdin=subprocess.PIPE,  # we use EOF on stdin to shut down gracefully
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -123,10 +124,16 @@ def umadb_server() -> Iterator[UmaDbServer]:
             yield UmaDbServer(f"http://{listen_addr}", process)
         finally:
             if process.poll() is None:
-                if sys.platform == "win32":
-                    process.terminate()
-                else:
-                    process.send_signal(signal.SIGINT)
+                if process.stdin is not None:
+                    try:
+                        process.stdin.close()  # shut down gracefully with EOF on stdin
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
