@@ -738,14 +738,8 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
             client = Client(url)
             self.assertEqual(client.check_health(), ServingStatus.SERVING)
 
-        if sys.platform == "win32":
-            # Exiting umadb_server() terminates process abruptly.
-            with self.assertRaises(Exception):
-                client.check_health()
-        else:
-            # Exiting umadb_server() sends SIGINT and waits for shutdown.
-            with self.assertRaises(TransportError):
-                client.check_health()
+        with self.assertRaises(TransportError):
+            client.check_health()
 
     def test_next_health_watch_after_server_exit(self) -> None:
         with umadb_server_url() as url:
@@ -755,7 +749,7 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
 
         if sys.platform == "win32":
             # Exiting umadb_server() terminates process abruptly.
-            with self.assertRaises(Exception):
+            with self.assertRaises(TransportError):
                 next(watch)
         else:
             # Exiting umadb_server() sends SIGINT and waits for shutdown.

@@ -224,14 +224,17 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
                 loop {
                     // 1. Check if it's a raw std::io::Error (just in case it's NOT wrapped)
                     if let Some(io_err) = current_err.downcast_ref::<std::io::Error>() {
-                        if io_err.kind() == std::io::ErrorKind::BrokenPipe {
+                        if matches!(
+                            io_err.kind(),
+                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                        ) {
                             return DcbError::TransportError(format!("Stream closed: {}", status));
                         }
                     }
 
                     // 2. The pragmatic check: catch wrapped errors (hyper/h2) by their Debug output
                     let debug_str = format!("{:?}", current_err).to_lowercase();
-                    if debug_str.contains("broken pipe") {
+                    if debug_str.contains("broken pipe") || debug_str.contains("connection reset") {
                         return DcbError::TransportError(format!("Stream closed: {}", status));
                     }
 
