@@ -226,7 +226,10 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
                     if let Some(io_err) = current_err.downcast_ref::<std::io::Error>() {
                         if matches!(
                             io_err.kind(),
-                            std::io::ErrorKind::BrokenPipe | std::io::ErrorKind::ConnectionReset
+                            std::io::ErrorKind::BrokenPipe
+                                | std::io::ErrorKind::ConnectionReset
+                                | std::io::ErrorKind::ConnectionAborted
+                                | std::io::ErrorKind::NotConnected
                         ) {
                             return DcbError::TransportError(format!("Stream closed: {}", status));
                         }
@@ -234,7 +237,13 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
 
                     // 2. The pragmatic check: catch wrapped errors (hyper/h2) by their Debug output
                     let debug_str = format!("{:?}", current_err).to_lowercase();
-                    if debug_str.contains("broken pipe") || debug_str.contains("connection reset") {
+                    let display_str = current_err.to_string().to_lowercase();
+                    if debug_str.contains("broken pipe")
+                        || debug_str.contains("connection reset")
+                        || display_str.contains("broken pipe")
+                        || display_str.contains("connection reset")
+                        || display_str.contains("error reading a body from connection")
+                    {
                         return DcbError::TransportError(format!("Stream closed: {}", status));
                     }
 
