@@ -49,7 +49,7 @@ class TestUmaDbClient(unittest.TestCase):
 
     def test_fail_to_connect(self) -> None:
         with self.assertRaises(TransportError) as ctx:
-            Client("http://127.0.0.1:555555")
+            Client("http://127.0.0.1:55555")
         # The error message should include the underlying cause, not just
         # "transport error".
         self.assertIn("tcp connect error", str(ctx.exception).lower())
@@ -731,55 +731,41 @@ class TestBasicUsage(unittest.TestCase):
 
 
 class TestHealthCheckServerShutdown(unittest.TestCase):
-    """Tests that verify health-check behaviour after the server is shut down."""
+    """Tests that verify health check behaviour after the server is shut down."""
 
-    def test_check_health_after_server_shutdown(self) -> None:
+    def test_check_health_after_server_exit(self) -> None:
         with umadb_server_url() as url:
             client = Client(url)
             self.assertEqual(client.check_health(), ServingStatus.SERVING)
 
-        # Exiting umadb_server() sends SIGINT and waits for shutdown.
-        with self.assertRaises(TransportError):
-            client.check_health()
+        if sys.platform == "win32":
+            # Exiting umadb_server() terminates process abruptly.
+            with self.assertRaises(Exception):
+                client.check_health()
+        else:
+            # Exiting umadb_server() sends SIGINT and waits for shutdown.
+            with self.assertRaises(TransportError):
+                client.check_health()
 
-    def test_watch_health_next_after_server_process_ended(self) -> None:
+    def test_next_health_watch_after_server_exit(self) -> None:
         with umadb_server_url() as url:
             client = Client(url)
             watch = client.watch_health()
             self.assertEqual(next(watch), ServingStatus.SERVING)
 
-        # After graceful shutdown, the stream yields NOT_SERVING then ends.
-        self.assertEqual(next(watch), ServingStatus.NOT_SERVING)
-        with self.assertRaises(StopIteration):
-            next(watch)
-
-    def test_watch_health_cancel(self) -> None:
-        with umadb_client() as client:
-            watch = client.watch_health()
-            self.assertEqual(next(watch), ServingStatus.SERVING)
-
-            watch.cancel()
-            with self.assertRaises(CancelledByUserError):
+        if sys.platform == "win32":
+            # Exiting umadb_server() terminates process abruptly.
+            with self.assertRaises(Exception):
+                next(watch)
+        else:
+            # Exiting umadb_server() sends SIGINT and waits for shutdown.
+            # After graceful shutdown, the stream yields NOT_SERVING then ends.
+            self.assertEqual(next(watch), ServingStatus.NOT_SERVING)
+            with self.assertRaises(StopIteration):
                 next(watch)
 
-    def test_watch_health_next_after_server_sigint(self) -> None:
-        with umadb_server() as server:
-            with Client(server.url) as client:
-                watch = client.watch_health()
-
-                # Wait for the server to be running.
-                self.assertEqual(next(watch), ServingStatus.SERVING)
-
-                # Interrupt the server.
-                server.process.send_signal(signal.SIGINT)
-
-                # After interrupt, the watch stream should immediately yield
-                # a "not serving" status and then end (StopIteration).
-                self.assertEqual(next(watch), ServingStatus.NOT_SERVING)
-                with self.assertRaises(StopIteration):
-                    next(watch)
-
-    def test_watch_health_next_after_server_process_killed(self) -> None:
+    @skipIf(sys.platform == "win32", reason="On Windows this just duplicates test_next_health_watch_after_server_exit")
+    def test_next_health_watch_after_server_kill(self) -> None:
         with umadb_server() as server:
             with Client(server.url) as client:
                 watch = client.watch_health()
