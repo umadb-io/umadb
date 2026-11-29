@@ -41,6 +41,8 @@ uuid = { version = "1.23", features = ["v4", "v5"] }
 serial_test = "4.0.1"
 rustc-hash = "2.1"
 parking_lot = "0.13"
+tonic-prost = "0.14"
+prost = "0.14"
 
 [workspace.metadata.release]
 push = false

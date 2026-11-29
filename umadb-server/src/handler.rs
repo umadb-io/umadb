@@ -97,6 +97,7 @@ impl UmaDbServerRequestHandler {
         backwards: bool,
         limit: Option<u32>,
         cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+        shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> DcbResult<(Vec<DcbSequencedEvent>, Option<u64>)> {
         let reader = self.mvcc.reader()?;
         let q = query.unwrap_or(DcbQuery { items: vec![] });
@@ -113,9 +114,11 @@ impl UmaDbServerRequestHandler {
             limit,
             false,
             cancel,
+            shutdown,
         )
         .map_err(|e| match e {
             DcbError::CancelledByUser() => DcbError::CancelledByUser(),
+            DcbError::CancelledByServer(msg) => DcbError::CancelledByServer(msg),
             _ => DcbError::Corruption(format!("{e}")),
         })?;
 
@@ -139,6 +142,7 @@ impl UmaDbServerRequestHandler {
         condition: Option<DcbAppendCondition>,
         tracking_info: Option<TrackingInfo>,
         cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+        shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> DcbResult<u64> {
         let (response_tx, response_rx) = oneshot::channel();
 
@@ -149,6 +153,7 @@ impl UmaDbServerRequestHandler {
                 tracking_info,
                 response_tx,
                 cancel,
+                shutdown,
             })
             .await
             .map_err(|_| {

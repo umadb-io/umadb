@@ -1,19 +1,18 @@
 import datetime
 import os
 import signal
-import socket
-import subprocess
 import sys
-import tempfile
 import threading
 import time
 import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import Path
+from time import sleep
 from typing import Any
 from unittest.case import skipIf
 from uuid import uuid4
+
+from umadb.umadb import CancelledByServerError
 
 from umadb import (
     AppendCondition,
@@ -415,38 +414,13 @@ class TestBasicUsage(unittest.TestCase):
     def _query(self) -> Query:
         return Query(items=[QueryItem(tags=[self.run_tag])])
 
-    def _append_sample_events(self) -> int:
-        """Appends three tagged events (matching basic_usage.py) and returns
-        the last position."""
-        events = [
-            Event(
-                event_type="UserCreated",
-                data=b'{"user_id": "123", "name": "Alice"}',
-                tags=["user", "user:123", self.run_tag],
-                metadata={
-                    "source": "basic_usage",
-                    "correlation_id": str(uuid4()),
-                },
-            ),
-            Event(
-                event_type="UserUpdated",
-                data=b'{"user_id": "123", "email": "alice@example.com"}',
-                tags=["user", "user:123", self.run_tag],
-            ),
-            Event(
-                event_type="OrderCreated",
-                data=b'{"order_id": "456", "user_id": "123"}',
-                tags=["order", "user:123", "order:456", self.run_tag],
-            ),
-        ]
-        return self.client.append(events)
 
     def test_head_returns_optional_int(self) -> None:
         head = self.client.head()
         self.assertTrue(head is None or isinstance(head, int))
 
     def test_head_advances_after_append(self) -> None:
-        position = self._append_sample_events()
+        position = _append_sample_events(self.client, self.run_tag)
         self.assertIsInstance(position, int)
         head = self.client.head()
         self.assertIsNotNone(head)
@@ -454,7 +428,7 @@ class TestBasicUsage(unittest.TestCase):
         self.assertGreaterEqual(head, position)
 
     def test_append_and_read_all_for_run(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         response = self.client.read(query=self._query())
         events = list(response)
         self.assertEqual(len(events), 3)
@@ -467,7 +441,7 @@ class TestBasicUsage(unittest.TestCase):
         )
 
     def test_read_response_head(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         response = self.client.read(query=self._query())
         head = response.head()
         self.assertTrue(head is None or isinstance(head, int))
@@ -494,7 +468,7 @@ class TestBasicUsage(unittest.TestCase):
         self.assertEqual(metadata["correlation_id"], correlation_id)
 
     def test_read_with_query_filter_by_tags(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         query = Query(items=[QueryItem(tags=["user", self.run_tag])])
         events = list(self.client.read(query=query))
         # Only UserCreated and UserUpdated carry the "user" tag.
@@ -505,7 +479,7 @@ class TestBasicUsage(unittest.TestCase):
         )
 
     def test_read_with_multiple_filters_or_logic(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         query = Query(
             items=[
                 QueryItem(types=["UserCreated"], tags=[self.run_tag]),
@@ -519,7 +493,7 @@ class TestBasicUsage(unittest.TestCase):
         )
 
     def test_read_with_limit_forwards(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         events = list(self.client.read(query=self._query(), limit=2))
         self.assertEqual(len(events), 2)
         self.assertEqual(
@@ -528,7 +502,7 @@ class TestBasicUsage(unittest.TestCase):
         )
 
     def test_read_with_limit_backwards(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         events = list(self.client.read(query=self._query(), limit=2, backwards=True))
         self.assertEqual(len(events), 2)
         # Reading backwards yields the most recent events first.
@@ -538,7 +512,7 @@ class TestBasicUsage(unittest.TestCase):
         )
 
     def test_read_backwards_without_limit(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         events = list(self.client.read(query=self._query(), backwards=True))
         self.assertEqual(
             [se.event.event_type for se in events],
@@ -548,20 +522,20 @@ class TestBasicUsage(unittest.TestCase):
         self.assertEqual(positions, sorted(positions, reverse=True))
 
     def test_read_forwards_positions_ascending(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         events = list(self.client.read(query=self._query()))
         positions = [se.position for se in events]
         self.assertEqual(positions, sorted(positions))
 
     def test_collect_with_head(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         response = self.client.read(query=self._query())
         events, head = response.collect_with_head()
         self.assertEqual(len(events), 3)
         self.assertTrue(head is None or isinstance(head, int))
 
     def test_next_batch(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         response = self.client.read(query=self._query())
         collected = []
         while True:
@@ -572,7 +546,7 @@ class TestBasicUsage(unittest.TestCase):
         self.assertEqual(len(collected), 3)
 
     def test_conditional_append_fails_on_match(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         fail_query = Query(
             items=[QueryItem(types=["UserCreated"], tags=["user:123", self.run_tag])]
         )
@@ -660,7 +634,7 @@ class TestBasicUsage(unittest.TestCase):
             self.client.append(events, tracking_info=tracking_info)
 
     def test_read_cancel(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         events = self.client.read()
         next(events)
         events.cancel()
@@ -679,7 +653,7 @@ class TestBasicUsage(unittest.TestCase):
             next(events)
 
     def test_subscription_cancel(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         subscription = self.client.subscribe()
         next(subscription)
         subscription.cancel()
@@ -694,7 +668,7 @@ class TestBasicUsage(unittest.TestCase):
             next(health_watch)
 
     def test_read_context_manager(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         with self.client.read() as events:
             next(events)
 
@@ -714,7 +688,7 @@ class TestBasicUsage(unittest.TestCase):
 
 
     def test_subscription_context_manager(self) -> None:
-        self._append_sample_events()
+        _append_sample_events(self.client, self.run_tag)
         with self.client.subscribe() as subscription:
             next(subscription)
 
@@ -768,3 +742,228 @@ class TestHealthCheckServerShutdown(unittest.TestCase):
                 # so the watch stream should raise TransportError.
                 with self.assertRaises(TransportError):
                     next(watch)
+
+
+@contextmanager
+def max_message_bytes(size: int) -> Iterator[None]:
+    os.environ["UMADB_MAX_MESSAGE_BYTES"] = str(size)
+    yield None
+    del os.environ["UMADB_MAX_MESSAGE_BYTES"]
+
+@contextmanager
+def connection_window_bytes(size: int) -> Iterator[None]:
+    os.environ["UMADB_CONNECTION_WINDOW_BYTES"] = str(size)
+    yield None
+    del os.environ["UMADB_CONNECTION_WINDOW_BYTES"]
+
+@contextmanager
+def stream_response_channel_depth(size: int) -> Iterator[None]:
+    os.environ["UMADB_STREAM_RESPONSE_CHANNEL_DEPTH"] = str(size)
+    yield None
+    del os.environ["UMADB_STREAM_RESPONSE_CHANNEL_DEPTH"]
+
+
+class TestReadResponseServerShutdown(unittest.TestCase):
+    """Tests that verify read response behaviour after the server is shut down."""
+
+    def test_read_response_after_server_exit_big_window_fast_interrupt_expect_cancelled_by_server(self) -> None:
+        with (
+            max_message_bytes(1000),
+            connection_window_bytes(1000000),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=1)
+            for _ in range(100):
+                _append_sample_events(client, str(uuid4()))
+            events = client.read()
+            # Quickly interrupt the server while it is
+            # trying to complete the read request, which
+            # causes the server to send a cancelled error.
+
+        # Expect to receive a cancelled error whilst consuming the read response.
+        with self.assertRaises(CancelledByServerError):
+            while True:
+                next(events)
+
+    def test_read_response_after_server_exit_big_window_delayed_interrupt_expect_stop_iteration(self) -> None:
+        with (
+            max_message_bytes(10000),
+            connection_window_bytes(1000000),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=1000)
+            for _ in range(3):
+                _append_sample_events(client, str(uuid4()))
+            events = client.read()
+
+            # Time for server to send. Because the server can
+            # send everything into the client's connection window,
+            # the server finishes the read response before shutting down.
+            sleep(1)
+
+        # Expect client receives everything because the window gets everything.
+        received = []
+        with self.assertRaises(StopIteration):
+            while True:
+                received.append(next(events))
+        self.assertEqual(len(received), 3 * 3)
+
+    def test_read_response_after_server_exit_small_window_enough_time_to_send_expect_transport_error(self) -> None:
+        with (
+            max_message_bytes(500),
+            connection_window_bytes(500),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=6)
+            for _ in range(10):
+                _append_sample_events(client, str(uuid4()))
+            events = client.read()
+            # Time for server to fill client's connection window,
+            # which means the server cannot send a cancelled error,
+            # and will get blocked on sending the full read response.
+            sleep(1)
+
+        # Expect a transport error because server can't drain connection
+        # and so hits graceful shutdown timeout, which breaks the connection.
+        with self.assertRaises(TransportError):
+            while True:
+                next(events)
+
+    def test_read_response_after_server_kill_small_window_enough_time_to_send_expect_transport_error(self) -> None:
+        with (
+            max_message_bytes(500),
+            connection_window_bytes(500),
+            stream_response_channel_depth(1),
+            umadb_server() as server,
+        ):
+            client = Client(server.url, batch_size=6)
+            for _ in range(10):
+                _append_sample_events(client, str(uuid4()))
+            events = client.read()
+            # Kill the server
+            server.process.kill()
+            server.process.wait(timeout=5)
+
+        # Expect a transport error because connection is severed by the OS.
+        with self.assertRaises(TransportError):
+            while True:
+                next(events)
+
+
+class TestSubscriptionServerShutdown(unittest.TestCase):
+    """Tests that verify subscription behaviour after the server is shut down."""
+
+    def test_subscription_after_server_exit_big_window_fast_interrupt_expect_cancelled_by_server(self) -> None:
+        with (
+            max_message_bytes(1000),
+            connection_window_bytes(1000000),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=1)
+            for _ in range(100):
+                _append_sample_events(client, str(uuid4()))
+            events = client.subscribe()
+            # Quickly interrupt the server while it is
+            # trying to complete the read request, which
+            # causes the server to send a cancelled error.
+
+        # Expect to receive a cancelled error whilst consuming the read response.
+        with self.assertRaises(CancelledByServerError):
+            while True:
+                next(events)
+
+    def test_subscription_after_server_exit_big_window_delayed_interrupt_expect_cancelled_by_server(self) -> None:
+        with (
+            max_message_bytes(10000),
+            connection_window_bytes(1000000),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=1000)
+            for _ in range(3):
+                _append_sample_events(client, str(uuid4()))
+            events = client.subscribe()
+
+            # Time for server to send. Because subscriptions never finish,
+            # the subscription will fill the buffer with all appended events.
+            sleep(1)
+
+        # Expect client receives everything because the window gets everything.
+        received = []
+        with self.assertRaises(CancelledByServerError):
+            while True:
+                received.append(next(events))
+        self.assertEqual(len(received), 3 * 3)
+
+    def test_subscription_after_server_exit_small_window_enough_time_to_send_expect_transport_error(self) -> None:
+        with (
+            max_message_bytes(500),
+            connection_window_bytes(500),
+            stream_response_channel_depth(1),
+            umadb_server_url() as url,
+        ):
+            client = Client(url, batch_size=6)
+            for _ in range(10):
+                _append_sample_events(client, str(uuid4()))
+            events = client.subscribe()
+            # Time for server to fill client's connection window,
+            # which means the server cannot send a cancelled error,
+            # and will get blocked on sending the full read response.
+            sleep(1)
+
+        # Expect a transport error because server can't drain connection
+        # and so hits graceful shutdown timeout, which breaks the connection.
+        with self.assertRaises(TransportError):
+            while True:
+                next(events)
+
+    def test_subscription_after_server_kill_small_window_enough_time_to_send_expect_transport_error(self) -> None:
+        with (
+            max_message_bytes(500),
+            connection_window_bytes(500),
+            stream_response_channel_depth(1),
+            umadb_server() as server,
+        ):
+            client = Client(server.url, batch_size=6)
+            for _ in range(10):
+                _append_sample_events(client, str(uuid4()))
+            events = client.subscribe()
+            # Kill the server
+            server.process.kill()
+            server.process.wait(timeout=5)
+
+        # Expect a transport error because connection is severed by the OS.
+        with self.assertRaises(TransportError):
+            while True:
+                next(events)
+
+
+def _append_sample_events(client: Client, run_tag: str) -> int:
+    """Appends three tagged events (matching basic_usage.py) and returns
+    the last position."""
+    events = [
+        Event(
+            event_type="UserCreated",
+            data=b'{"user_id": "123", "name": "Alice"}',
+            tags=["user", "user:123", run_tag],
+            metadata={
+                "source": "basic_usage",
+                "correlation_id": str(uuid4()),
+            },
+        ),
+        Event(
+            event_type="UserUpdated",
+            data=b'{"user_id": "123", "email": "alice@example.com"}',
+            tags=["user", "user:123", run_tag],
+        ),
+        Event(
+            event_type="OrderCreated",
+            data=b'{"order_id": "456", "user_id": "123"}',
+            tags=["order", "user:123", "order:456", run_tag],
+        ),
+    ]
+    return client.append(events)

@@ -17,6 +17,7 @@ create_exception!(umadb.umadb, TransportError, PyRuntimeError);
 create_exception!(umadb.umadb, CorruptionError, PyRuntimeError);
 create_exception!(umadb.umadb, AuthenticationError, PyPermissionError);
 create_exception!(umadb.umadb, ServerStartError, PyRuntimeError);
+create_exception!(umadb.umadb, CancelledByServerError, PyException);
 create_exception!(umadb.umadb, CancelledByUserError, PyException);
 
 /// Convert `umadb_dcb::DcbError` to Python exception
@@ -26,6 +27,7 @@ fn dcb_error_to_py_err(err: DcbError) -> PyErr {
         DcbError::IntegrityError(msg) => IntegrityError::new_err(msg),
         DcbError::TransportError(msg) => TransportError::new_err(msg),
         DcbError::Corruption(msg) => CorruptionError::new_err(msg),
+        DcbError::CancelledByServer(msg) => CancelledByServerError::new_err(msg),
         DcbError::CancelledByUser() => CancelledByUserError::new_err(()),
         DcbError::AuthenticationError(msg) => AuthenticationError::new_err(msg),
         other => PyException::new_err(format!("{}", other)),
@@ -902,6 +904,7 @@ fn umadb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CorruptionError", py.get_type::<CorruptionError>())?;
     m.add("AuthenticationError", py.get_type::<AuthenticationError>())?;
     m.add("ServerStartError", py.get_type::<ServerStartError>())?;
+    m.add("CancelledByServerError", py.get_type::<CancelledByServerError>())?;
     m.add(
         "CancelledByUserError",
         py.get_type::<CancelledByUserError>(),

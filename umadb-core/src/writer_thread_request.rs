@@ -10,6 +10,7 @@ pub enum WriterThreadRequest {
         tracking_info: Option<TrackingInfo>,
         response_tx: oneshot::Sender<DcbResult<u64>>,
         cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+        shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
     },
     Shutdown,
 }

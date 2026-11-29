@@ -1,7 +1,7 @@
 from __future__ import annotations
 
+import os
 import re
-import signal
 import socket
 import subprocess
 import sys
@@ -64,6 +64,9 @@ def _drain_remaining_output(stdout: TextIO | None, log_path: Path) -> None:
                 log_file.write(rest)
     except OSError:
         pass
+    # logs = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+    # print(logs)
+
 
 
 @dataclass(frozen=True)
@@ -102,6 +105,7 @@ def umadb_server() -> Iterator[UmaDbServer]:
             errors="replace",
             bufsize=1,
             creationflags=creationflags,
+            env=os.environ,
         )
 
         drainer: threading.Thread | None = None
@@ -132,6 +136,7 @@ def umadb_server() -> Iterator[UmaDbServer]:
                 try:
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
+                    print("UmaDB testing server fixture didn't shutdown with interrupt after 5s, killing...")
                     process.kill()
                     process.wait()
                 try:

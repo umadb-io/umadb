@@ -11,7 +11,7 @@ use std::task::{Context, Poll};
 use tonic::Request;
 use tonic::metadata::MetadataValue;
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
-
+use prost::Message;
 use tonic_health::pb::HealthCheckRequest;
 pub use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
@@ -22,7 +22,7 @@ use umadb_dcb::{
     DcbReadResponseAsync, DcbReadResponseSync, DcbResult, DcbSequencedEvent, DcbSubscriptionAsync,
     DcbSubscriptionSync, ShutdownStatus, StreamCancelHandle, TrackingInfo,
 };
-
+use umadb_proto::{connection_window_bytes, div_2_ceil_u32, max_message_bytes, mul_1_2_nearest_usize};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
@@ -1124,13 +1124,15 @@ fn new_endpoint(
         url_owned = url_owned.replacen("grpcs://", "https://", 1);
     }
 
+    let connection_window_bytes = connection_window_bytes();
+    let stream_window_bytes = div_2_ceil_u32(connection_window_bytes);
     let mut endpoint = Endpoint::from_shared(url_owned)?
         .connect_timeout(Duration::from_secs(1))
         .tcp_nodelay(true)
         .http2_keep_alive_interval(Duration::from_secs(5))
         .keep_alive_timeout(Duration::from_secs(10))
-        .initial_stream_window_size(Some(4 * 1024 * 1024))
-        .initial_connection_window_size(Some(8 * 1024 * 1024));
+        .initial_stream_window_size(Some(stream_window_bytes))
+        .initial_connection_window_size(Some(connection_window_bytes));
 
     if let Some(opts) = tls {
         let mut cfg = ClientTlsConfig::new();
@@ -1166,6 +1168,7 @@ pub struct AsyncUmaDbClient {
     api_key: Option<String>,
     // Tracks streams opened by this client so they can all be stopped on close/drop.
     registry: StreamRegistry,
+    max_message_bytes: Option<usize>,
 }
 
 impl AsyncUmaDbClient {
@@ -1295,15 +1298,29 @@ impl AsyncUmaDbClient {
     ) -> DcbResult<Self> {
         let tls_enabled = url.starts_with("https://") || url.starts_with("grpcs://");
         match new_channel(url.clone(), tls_options).await {
-            Ok(channel) => Ok(Self {
-                url,
-                client: umadb_proto::v1::dcb_client::DcbClient::new(channel.clone()),
-                health_client: HealthClient::new(channel),
-                batch_size,
-                tls_enabled,
-                api_key,
-                registry: StreamRegistry::default(),
-            }),
+            Ok(channel) => {
+                let max_message_bytes = max_message_bytes();
+                let client = {
+                    let client = umadb_proto::v1::dcb_client::DcbClient::new(channel.clone());
+                    if let Some(max_message_size) = max_message_bytes {
+                        client
+                            .max_decoding_message_size(mul_1_2_nearest_usize(max_message_size))
+                            .max_encoding_message_size(max_message_size)
+                    } else {
+                        client
+                    }
+                };
+                Ok(Self {
+                    url,
+                    client,
+                    health_client: HealthClient::new(channel),
+                    batch_size,
+                    tls_enabled,
+                    api_key,
+                    registry: StreamRegistry::default(),
+                    max_message_bytes,
+                })
+            },
             Err(err) => {
                 use std::error::Error;
                 let mut msg = err.to_string();
@@ -1336,6 +1353,15 @@ impl AsyncUmaDbClient {
         }
         Ok(req)
     }
+
+    fn check_encoded_len(&self, body_len: usize, message_name: &str) -> DcbResult<()> {
+        if let Some(max_message_bytes) = self.max_message_bytes {
+            if body_len > max_message_bytes {
+                return Err(DcbError::InvalidArgument(format!("{} is too large ({} > {} bytes)", message_name, body_len, max_message_bytes)));
+            }
+        };
+        Ok(())
+    }
 }
 
 #[async_trait]
@@ -1350,7 +1376,7 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
     ) -> DcbResult<Box<dyn DcbReadResponseAsync + Send + 'static>> {
         let query_proto = query.map(|q| q.into());
         #[allow(deprecated)]
-        let req_body = umadb_proto::v1::ReadRequest {
+        let body = umadb_proto::v1::ReadRequest {
             query: query_proto,
             start,
             backwards: Some(backwards),
@@ -1358,8 +1384,9 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
             subscribe: None,
             batch_size: self.batch_size,
         };
+        self.check_encoded_len(body.encoded_len(), "read request")?;
         let mut client = self.client.clone();
-        let req = self.add_auth(Request::new(req_body))?;
+        let req = self.add_auth(Request::new(body))?;
         let response = client
             .read(req)
             .await
@@ -1376,7 +1403,9 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
 
     async fn head(&self) -> DcbResult<Option<u64>> {
         let mut client = self.client.clone();
-        let req = self.add_auth(Request::new(umadb_proto::v1::HeadRequest {}))?;
+        let body = umadb_proto::v1::HeadRequest {};
+        self.check_encoded_len(body.encoded_len(), "head request")?;
+        let req = self.add_auth(Request::new(body))?;
         match client.head(req).await {
             Ok(response) => Ok(response.into_inner().position),
             Err(status) => Err(umadb_proto::dcb_error_from_status(status)),
@@ -1385,9 +1414,11 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
 
     async fn get_tracking_info(&self, source: &str) -> DcbResult<Option<u64>> {
         let mut client = self.client.clone();
-        let req = self.add_auth(Request::new(umadb_proto::v1::TrackingRequest {
+        let body = umadb_proto::v1::TrackingRequest {
             source: source.to_string(),
-        }))?;
+        };
+        self.check_encoded_len(body.encoded_len(), "tracking info request")?;
+        let req = self.add_auth(Request::new(body))?;
         match client.get_tracking_info(req).await {
             Ok(response) => Ok(response.into_inner().position),
             Err(status) => Err(umadb_proto::dcb_error_from_status(status)),
@@ -1417,6 +1448,7 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
             condition: condition_proto,
             tracking_info: tracking_info_proto,
         };
+        self.check_encoded_len(body.encoded_len(), "append request")?;
         let mut client = self.client.clone();
         let req = self.add_auth(Request::new(body))?;
         match client.append(req).await {

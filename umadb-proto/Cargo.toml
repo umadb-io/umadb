@@ -12,9 +12,9 @@ categories = ["database", "network-programming"]
 
 [dependencies]
 umadb-dcb = { path = "../umadb-dcb", version = "0.7.16" }
-prost = "0.14.3"
-tonic-prost = "0.14.5"
+tonic-prost = { workspace = true }
 tonic = { workspace = true }
+prost = { workspace = true }
 uuid = { workspace = true }
 
 [build-dependencies]

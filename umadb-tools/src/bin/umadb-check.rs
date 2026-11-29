@@ -463,6 +463,7 @@ fn real_main() -> DcbResult<()> {
             Some(1024),
             false,
             None,
+            None,
         ) {
             Ok(batch) => {
                 if batch.is_empty() {
@@ -544,6 +545,7 @@ fn real_main() -> DcbResult<()> {
         true,    // backwards: start from the end
         Some(1), // only need the last event
         false,
+        None,
         None,
     ) {
         Ok(mut v) => {

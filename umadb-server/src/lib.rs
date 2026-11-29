@@ -4,7 +4,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
-use tokio::sync::{Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify, Semaphore};
 
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::transport::{Identity, ServerTlsConfig};
@@ -22,7 +22,7 @@ use tonic::server::NamedService;
 use tonic::transport::server::TcpIncoming;
 use prost::Message;
 use umadb_core::db::UmaDb;
-use umadb_proto::status_from_dcb_error;
+use umadb_proto::{connection_window_bytes, div_2_ceil_u32, max_message_bytes, mul_1_2_nearest_usize, status_from_dcb_error, stream_response_channel_depth};
 
 mod handler;
 
@@ -177,11 +177,13 @@ pub fn server_uptime() -> Duration {
 }
 
 fn build_server_builder_with_options(tls: Option<ServerTlsOptions>) -> Server {
+    let connection_window_bytes = connection_window_bytes();
+    let stream_window_bytes = div_2_ceil_u32(connection_window_bytes);
     let mut server_builder = Server::builder()
         .http2_keepalive_interval(Some(Duration::from_secs(5)))
         .http2_keepalive_timeout(Some(Duration::from_secs(10)))
-        .initial_stream_window_size(Some(4 * 1024 * 1024))
-        .initial_connection_window_size(Some(8 * 1024 * 1024))
+        .initial_stream_window_size(Some(stream_window_bytes))
+        .initial_connection_window_size(Some(connection_window_bytes))
         .tcp_nodelay(true)
         .concurrency_limit_per_connection(1024);
 
@@ -306,8 +308,11 @@ pub async fn start_server_with_options(
     let (srv_shutdown_tx, srv_shutdown_rx) = watch::channel(false);
 
     // Construct the actual gRPC server implementation.
+    let max_message_bytes = max_message_bytes();
+    let stream_response_channel_depth = stream_response_channel_depth();
+
     let dcb_server =
-        match UmaDbServer::new(srv_shutdown_rx, options.api_key.clone(), options.storage) {
+        match UmaDbServer::new(srv_shutdown_rx, options.api_key.clone(), options.storage, max_message_bytes, stream_response_channel_depth) {
             Ok(server) => server,
             Err(err) => {
                 return Err(Box::new(err));
@@ -352,14 +357,30 @@ pub async fn start_server_with_options(
         .add_service(health_service);
 
     // Add DCB service (auth enforced inside RPC handlers if configured)
-    builder = builder.add_service(dcb_server.into_service());
+    let grpc_dcb_server = {
+        let grpc_dcb_server = dcb_server
+            .into_service();
+        if let Some(max_message_bytes) = max_message_bytes {
+            grpc_dcb_server
+                .max_decoding_message_size(max_message_bytes)
+                .max_encoding_message_size(mul_1_2_nearest_usize(max_message_bytes))
+        } else {
+            grpc_dcb_server
+        }
+    };
+    builder = builder.add_service(grpc_dcb_server);
     let router = builder;
 
     println!("UmaDB is listening on {local_addr} ({tls_mode_display_str}, {api_key_display_str})");
     println!("UmaDB started in {:?}", server_uptime());
     // let incoming = router.server.bind_incoming();
-    router
-        .serve_with_incoming_shutdown(incoming, async move {
+
+    let shutdown_grace = Duration::from_secs(2);
+    let shutdown_started = Arc::new(Notify::new());
+    let shutdown_started_for_signal = shutdown_started.clone();
+
+    let mut serve_fut: Pin<Box<dyn Future<Output = Result<(), tonic::transport::Error>> + Send>> =
+        Box::pin(router.serve_with_incoming_shutdown(incoming, async move {
             // Wait for an external shutdown trigger
             let _ = shutdown_rx.await;
             // Mark health as NOT_SERVING, then clear the service statuses.
@@ -377,9 +398,24 @@ pub async fn start_server_with_options(
                 .await;
             // Broadcast shutdown to all subscription tasks
             let _ = srv_shutdown_tx.send(true);
-            println!("\nUmaDB server shutdown complete");
-        })
-        .await?;
+            // Signal that graceful shutdown has begun so the grace timer starts now.
+            shutdown_started_for_signal.notify_one();
+        }));
+
+    tokio::select! {
+        res = &mut serve_fut => {
+            res?;
+        }
+        _ = async {
+            shutdown_started.notified().await;
+            tokio::time::sleep(shutdown_grace).await;
+        } => {
+            // Grace period expired while hyper/h2 was still waiting on a stream/connection;
+            // drop `serve_fut` and proceed to exit cleanly rather than hanging until SIGKILL.
+            drop(serve_fut);
+        }
+    }
+    println!("\nUmaDB server shutdown complete");
 
     Ok(())
 }
@@ -411,6 +447,9 @@ fn readers_concurrency_limit() -> usize {
         .max(PER_CORE)
 }
 
+const DEFAULT_MAX_MESSAGE_BYTES: usize = 3_670_016; // 3.5 MiB
+const PER_EVENT_FRAMING_OVERHEAD: usize = 11;
+
 // gRPC server implementation
 pub struct UmaDbServer {
     pub(crate) request_handler: UmaDbServerRequestHandler,
@@ -418,6 +457,8 @@ pub struct UmaDbServer {
     api_key: Option<String>,
     // Limits concurrent blocking read/subscribe batch-scans (see `read_scan_concurrency_limit`).
     readers_semaphore: Arc<Semaphore>,
+    max_message_bytes: Option<usize>,
+    stream_response_channel_depth: usize,
 }
 
 impl UmaDbServer {
@@ -425,6 +466,8 @@ impl UmaDbServer {
         shutdown_watch_rx: watch::Receiver<bool>,
         api_key: Option<String>,
         storage_options: StorageOptions,
+        max_message_bytes: Option<usize>,
+        stream_response_channel_depth: usize,
     ) -> DcbResult<Self> {
         let request_handler = UmaDbServerRequestHandler::new(storage_options)?;
         let readers_semaphore = Arc::new(Semaphore::new(readers_concurrency_limit()));
@@ -433,6 +476,8 @@ impl UmaDbServer {
             shutdown_watch_rx,
             api_key,
             readers_semaphore,
+            max_message_bytes,
+            stream_response_channel_depth,
         })
     }
 
@@ -466,6 +511,8 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
         &self,
         request: Request<umadb_proto::v1::ReadRequest>,
     ) -> Result<Response<Self::ReadStream>, Status> {
+        let max_message_bytes = self.max_message_bytes.unwrap_or(DEFAULT_MAX_MESSAGE_BYTES);
+
         // Enforce API key if configured
         self.enforce_api_key(request.metadata())?;
         let read_request = request.into_inner();
@@ -492,14 +539,19 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
             .clamp(1, READ_RESPONSE_BATCH_SIZE_MAX);
 
         // Create a channel for streaming responses (deeper buffer to reduce backpressure under concurrency)
-        let (tx, rx) = mpsc::channel(2048);
+        let (tx, rx) = mpsc::channel(self.stream_response_channel_depth);
         // Clone the request handler.
         let request_handler = self.request_handler.clone();
         // Clone the shutdown watch receiver.
         let mut shutdown_watch_rx = self.shutdown_watch_rx.clone();
+        let shutdown_error_status = status_from_dcb_error(DcbError::CancelledByServer(
+            "server shutting down".to_string(),
+        ));
 
         let cancel_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel_signal_for_task = cancel_signal.clone();
+        let shutdown_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_signal_for_task = shutdown_signal.clone();
         let read_scan_semaphore = self.readers_semaphore.clone();
 
         // Spawn a task to handle the read operation and stream multiple batches
@@ -515,8 +567,14 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                 // TODO: Can remove this check when we sure that cancel_signal_for_task
                 //  is fully respected by all paths in spawn_blocking(handler.read).
                 // Exit if the client has gone away or the server is shutting down.
-                if tx.is_closed() || *shutdown_watch_rx.borrow() {
+                if tx.is_closed() {
                     cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                    break;
+                }
+                if *shutdown_watch_rx.borrow() {
+                    shutdown_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                    // println!("{:?}: Sending shutdown error", server_uptime());
+                    let _ = tx.try_send(Err(shutdown_error_status));
                     break;
                 }
                 // Determine per-iteration limit.
@@ -536,6 +594,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                 let query_val = query_clone.clone();
                 let limit_val = Some(read_limit);
                 let cancel_for_blocking = cancel_signal_for_task.clone();
+                let shutdown_for_blocking = shutdown_signal_for_task.clone();
                 let mut blocking_handle = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
                     handler.read(
@@ -544,6 +603,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         backwards,
                         limit_val,
                         Some(cancel_for_blocking),
+                        Some(shutdown_for_blocking),
                     )
                 });
 
@@ -554,12 +614,16 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                     _ = tx.closed() => {
                         cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
                         // Await the task to ensure it finishes and doesn't leak
+                        let _ = blocking_handle.abort();
                         let _ = blocking_handle.await;
                         break;
                     }
                     _ = shutdown_watch_rx.changed() => {
-                        cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                        shutdown_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = blocking_handle.abort();
                         let _ = blocking_handle.await;
+                        // println!("{:?}: Sending shutdown error", server_uptime());
+                        let _ = tx.try_send(Err(shutdown_error_status));
                         break;
                     }
                 };
@@ -597,6 +661,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         if sequenced_event_protos.is_empty() {
                             if !sent_any {
                                 // At least send an empty response to communicate head.
+                                // println!("{:?}: Sending empty response", server_uptime());
                                 let response = umadb_proto::v1::ReadResponse {
                                     events: vec![],
                                     head: UmaDb::calc_read_response_head(start, backwards, limit, captured_db_head, None)
@@ -624,8 +689,6 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         // The `head` field is only meaningful on the final chunk; intermediate
                         // chunks carry `head: None` so clients don't misinterpret a mid-batch
                         // position as the stream head.
-                        const GRPC_MAX_MESSAGE_BYTES: usize = 3_670_016; // 3.5 MiB
-                        const PER_EVENT_FRAMING_OVERHEAD: usize = 11;
 
                         let mut chunk_start = 0usize;
                         let mut chunk_bytes = 0usize;
@@ -635,8 +698,9 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                             let event_size = event.encoded_len() + PER_EVENT_FRAMING_OVERHEAD;
                             // If adding this event would exceed the limit (and the chunk is
                             // non-empty), flush the current chunk first.
-                            if chunk_bytes + event_size > GRPC_MAX_MESSAGE_BYTES && i > chunk_start {
+                            if chunk_bytes + event_size > max_message_bytes && i > chunk_start {
                                 let chunk = sequenced_event_protos[chunk_start..i].to_vec();
+                                // println!("{:?}: Sending response with {} events", server_uptime(), chunk.len());
                                 let response = umadb_proto::v1::ReadResponse {
                                     events: chunk,
                                     head: None,
@@ -655,6 +719,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         // Send any remaining events as the final chunk, carrying the real head.
                         if !send_failed && chunk_start < sequenced_event_protos.len() {
                             let chunk = sequenced_event_protos[chunk_start..].to_vec();
+                            // println!("{:?}: Sending response with {} events", server_uptime(), chunk.len());
                             let response = umadb_proto::v1::ReadResponse {
                                 events: chunk,
                                 head: UmaDb::calc_read_response_head(start, backwards, limit, captured_db_head, last_event_position)
@@ -726,6 +791,8 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
         &self,
         request: Request<umadb_proto::v1::SubscribeRequest>,
     ) -> Result<Response<Self::SubscribeStream>, Status> {
+        let max_message_bytes = self.max_message_bytes.unwrap_or(DEFAULT_MAX_MESSAGE_BYTES);
+
         // Enforce API key if configured
         self.enforce_api_key(request.metadata())?;
         let subscribe_request = request.into_inner();
@@ -749,7 +816,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
             .clamp(1, READ_RESPONSE_BATCH_SIZE_MAX);
 
         // Create a channel for streaming responses
-        let (tx, rx) = mpsc::channel(2048);
+        let (tx, rx) = mpsc::channel(self.stream_response_channel_depth);
         // Clone the request handler.
         let request_handler = self.request_handler.clone();
         // Clone the shutdown watch receiver.
@@ -757,6 +824,11 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
 
         let cancel_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let cancel_signal_for_task = cancel_signal.clone();
+        let shutdown_signal = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let shutdown_signal_for_task = shutdown_signal.clone();
+        let shutdown_error_status = status_from_dcb_error(DcbError::CancelledByServer(
+            "server shutting down".to_string(),
+        ));
         let read_scan_semaphore = self.readers_semaphore.clone();
 
         // Wrap query in an Arc so we don't deep-clone Strings/Vecs on every batch loop
@@ -775,16 +847,21 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                 // TODO: Can remove this check when we sure that cancel_signal_for_task
                 //  is fully respected by all paths in spawn_blocking(handler.read).
                 // Exit if the client has gone away or the server is shutting down.
-                if tx.is_closed() || *shutdown_watch_rx.borrow() {
+                if tx.is_closed() {
                     cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
                     break;
                 }
-
+                if *shutdown_watch_rx.borrow() {
+                    shutdown_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = tx.try_send(Err(shutdown_error_status));
+                    break;
+                }
                 // Prepare to read.
                 let handler = request_handler.clone();
                 let query_val = query_arc.clone();
                 let batch_size_val = Some(batch_size);
                 let cancel_for_blocking = cancel_signal_for_task.clone();
+                let shutdown_for_blocking = shutdown_signal_for_task.clone();
 
                 // Throttle concurrent blocking scans so reactor threads stay free to
                 // service HTTP/2 keepalive. The permit is held only for this batch scan
@@ -812,6 +889,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         false,
                         batch_size_val,
                         Some(cancel_for_blocking),
+                        Some(shutdown_for_blocking),
                     )
                 });
 
@@ -823,11 +901,14 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                     _ = tx.closed() => {
                         cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
                         let _ = blocking_handle.abort();
+                        let _ = blocking_handle.await;
                         break;
                     }
                     _ = shutdown_watch_rx.changed() => {
-                        cancel_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                        shutdown_signal_for_task.store(true, std::sync::atomic::Ordering::SeqCst);
+                        let _ = tx.try_send(Err(shutdown_error_status));
                         let _ = blocking_handle.abort();
+                        let _ = blocking_handle.await;
                         break;
                     }
                 };
@@ -845,8 +926,13 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                             // For subscriptions, wait for new events instead of terminating
                             tokio::select! {
                                 _ = head_rx.changed() => {},
-                                _ = shutdown_watch_rx.changed() => {},
-                                _ = tx.closed() => {},
+                                _ = shutdown_watch_rx.changed() => {
+                                    let _ = tx.try_send(Err(shutdown_error_status));
+                                    break;
+                                },
+                                _ = tx.closed() => {
+                                    break;
+                                },
                             }
                             continue;
                         }
@@ -862,8 +948,6 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                         // bytes per event to account for the tag and the largest possible
                         // length-prefix varint (10 bytes), which is more than enough in
                         // practice.
-                        const GRPC_MAX_MESSAGE_BYTES: usize = 3_670_016; // 3.5 MiB
-                        const PER_EVENT_FRAMING_OVERHEAD: usize = 11;
 
                         let mut chunk_start = 0usize;
                         let mut chunk_bytes = 0usize;
@@ -873,7 +957,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                             let event_size = event.encoded_len() + PER_EVENT_FRAMING_OVERHEAD;
                             // If adding this event would exceed the limit (and the chunk is
                             // non-empty), flush the current chunk first.
-                            if chunk_bytes + event_size > GRPC_MAX_MESSAGE_BYTES && i > chunk_start {
+                            if chunk_bytes + event_size > max_message_bytes && i > chunk_start {
                                 let chunk = sequenced_event_protos[chunk_start..i].to_vec();
                                 let response = umadb_proto::v1::SubscribeResponse { events: chunk };
                                 if tx.send(Ok(response)).await.is_err() {
@@ -986,6 +1070,7 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                     position: t.position,
                 }),
                 Some(cancel_signal_for_task.clone()),
+                None,
             )
             .await;
 

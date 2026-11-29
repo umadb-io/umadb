@@ -110,6 +110,7 @@ impl UmaDb {
                 mvcc.as_ref(),
                 &mut writer,
                 None,
+                None,
             );
             match &res {
                 Ok(_) => results.push(res),
@@ -208,6 +209,7 @@ impl DcbEventStoreSync for UmaDb {
             limit,
             false,
             None,
+            None,
         )?;
 
         let db_head = Self::head_from_next_position(reader.next_position);
@@ -250,6 +252,7 @@ impl DcbEventStoreSync for UmaDb {
             tracking_info,
             mvcc.as_ref(),
             &mut writer,
+            None,
             None,
         );
         if result.is_ok() {
@@ -562,6 +565,7 @@ pub fn read_conditional<T: MvccSnapshot>(
     limit: Option<u32>,
     force_sequential_read: bool,
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> DcbResult<Vec<DcbSequencedEvent>> {
     const SCAN_BATCH_SIZE: u32 = 256;
     // Special case: explicit zero limit
@@ -579,7 +583,12 @@ pub fn read_conditional<T: MvccSnapshot>(
                     return Err(DcbError::CancelledByUser());
                 }
             }
-            let batch = iter.next_batch(limit.unwrap_or(SCAN_BATCH_SIZE), cancel.as_ref())?;
+            if let Some(ref c) = shutdown {
+                if c.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(DcbError::CancelledByServer("server shutting down".to_string()));
+                }
+            }
+            let batch = iter.next_batch(limit.unwrap_or(SCAN_BATCH_SIZE), cancel.as_ref(), shutdown.as_ref())?;
             if batch.is_empty() {
                 break;
             }
@@ -631,7 +640,12 @@ pub fn read_conditional<T: MvccSnapshot>(
                     return Err(DcbError::CancelledByUser());
                 }
             }
-            let batch = iter.next_batch(SCAN_BATCH_SIZE, cancel.as_ref())?;
+            if let Some(ref c) = shutdown {
+                if c.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(DcbError::CancelledByServer("server shutting down".to_string()));
+                }
+            }
+            let batch = iter.next_batch(SCAN_BATCH_SIZE, cancel.as_ref(), shutdown.as_ref())?;
             if batch.is_empty() {
                 break;
             }
@@ -792,6 +806,11 @@ pub fn read_conditional<T: MvccSnapshot>(
                 return Err(DcbError::CancelledByUser());
             }
         }
+        if let Some(ref c) = shutdown {
+            if c.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(DcbError::CancelledByServer("server shutting down".to_string()));
+            }
+        }
         // Find any query item whose required tag set is subset of tags_present
         let matching_qiis: Vec<usize> = qiis_present
             .iter()
@@ -853,6 +872,7 @@ pub fn process_append_request<T: MvccSnapshot>(
     mvcc: &T,
     writer: &mut Writer,
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> DcbResult<u64> {
     // Check condition using read_conditional (limit 1), starting after the provided position
     if let Some(cond) = condition {
@@ -868,6 +888,7 @@ pub fn process_append_request<T: MvccSnapshot>(
             Some(1),
             false,
             cancel.clone(),
+            shutdown.clone(),
         );
         match read_result1 {
             Ok(found_vec) => {
@@ -883,6 +904,7 @@ pub fn process_append_request<T: MvccSnapshot>(
                         cond.fail_if_events_match.clone(),
                         from,
                         cancel.clone(),
+                        shutdown.clone(),
                     ) {
                         Ok(Some(last_recorded_position)) => Ok(last_recorded_position),
                         Ok(None) => {
@@ -994,6 +1016,7 @@ pub fn is_request_idempotent<T: MvccSnapshot>(
     fail_if_events_match: DcbQuery,
     start: Option<Position>,
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> DcbResult<Option<u64>> {
     // Check events for event IDs. If all have events IDs then
     // call read_conditional again with limit=event.len() and then
@@ -1020,6 +1043,7 @@ pub fn is_request_idempotent<T: MvccSnapshot>(
             Some(submitted_events_len as u32),
             false,
             cancel,
+            shutdown,
         );
         match read_result {
             Ok(found_events) => {
@@ -1077,6 +1101,7 @@ pub fn clone_dcb_error(src: &DcbError) -> DcbError {
         DcbError::PageAlreadyFreed(id) => DcbError::PageAlreadyFreed(*id),
         DcbError::PageAlreadyDirty(id) => DcbError::PageAlreadyDirty(*id),
         DcbError::TransportError(err) => DcbError::TransportError(err.clone()),
+        DcbError::CancelledByServer(err) => DcbError::CancelledByServer(err.to_string()),
         DcbError::CancelledByUser() => DcbError::CancelledByUser(),
         DcbError::Timeout() => DcbError::Timeout(),
         DcbError::Unknown(err) => DcbError::Unknown(err.to_string()),
@@ -1103,6 +1128,7 @@ pub fn shadow_for_batch_abort(src: &DcbError) -> DcbError {
         DcbError::RootIDMismatch(a, b) => DcbError::RootIDMismatch(*a, *b),
         DcbError::PageAlreadyFreed(id) => DcbError::PageAlreadyFreed(*id),
         DcbError::PageAlreadyDirty(id) => DcbError::PageAlreadyDirty(*id),
+        DcbError::CancelledByServer(_) => DcbError::CancelledByServer(msg),
         DcbError::CancelledByUser() => DcbError::CancelledByUser(),
         DcbError::Timeout() => DcbError::Timeout(),
         DcbError::Unknown(_) => DcbError::Unknown(msg),
@@ -1449,6 +1475,7 @@ mod tests {
             backwards,
             limit,
             false,
+            None,
             None,
         )
     }

@@ -32,6 +32,7 @@ pub fn writer_thread_blocking(
                 tracking_info,
                 response_tx,
                 cancel,
+                shutdown,
             } => {
                 // Batch processing: drain any immediately available requests
                 let mut total_events = 0;
@@ -60,6 +61,7 @@ pub fn writer_thread_blocking(
                     mvcc.as_ref(),
                     &mut writer,
                     cancel,
+                    shutdown,
                 );
                 // Record result and possibly mark abort
                 match &result {
@@ -91,6 +93,7 @@ pub fn writer_thread_blocking(
                             tracking_info,
                             response_tx,
                             cancel,
+                            shutdown,
                         }) => {
                             let ev_len = events.len();
                             let idx_in_batch = responders.len();
@@ -102,6 +105,7 @@ pub fn writer_thread_blocking(
                                 mvcc.as_ref(),
                                 &mut writer,
                                 cancel,
+                                shutdown,
                             );
                             match &res_next {
                                 Ok(_) => results.push(res_next),

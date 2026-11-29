@@ -164,6 +164,8 @@ message ErrorResponse {
     AUTHENTICATION = 5;
     // The request was malformed or contained invalid parameters.
     INVALID_ARGUMENT = 6;
+    // The request was cancelled by the server.
+    CANCELLED_BY_SERVER = 7;
   }
 }
 

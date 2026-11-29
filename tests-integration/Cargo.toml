@@ -20,7 +20,7 @@ rcgen = "0.14"
 umadb-dcb = { path = "../umadb-dcb" }
 umadb-proto = { path = "../umadb-proto" }
 futures = { workspace = true }
-prost = "0.14"
+prost = { workspace = true }
 hyper = "1"
 hyper-util = { version = "0.1", features = ["client", "client-legacy", "http2", "tokio"] }
 http-body-util = "0.1"

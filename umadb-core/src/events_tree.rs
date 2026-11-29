@@ -574,6 +574,7 @@ impl<'a, T: MvccSnapshot> EventIterator<'a, T> {
         &mut self,
         batch_size: u32,
         cancel: Option<&Arc<std::sync::atomic::AtomicBool>>,
+        shutdown: Option<&Arc<std::sync::atomic::AtomicBool>>,
     ) -> DcbResult<Vec<(Position, EventRecord)>> {
         let mut result: Vec<(Position, EventRecord)> = Vec::with_capacity(batch_size as usize);
         if batch_size == 0 {
@@ -586,6 +587,11 @@ impl<'a, T: MvccSnapshot> EventIterator<'a, T> {
             if let Some(c) = cancel {
                 if c.load(std::sync::atomic::Ordering::Relaxed) {
                     return Err(DcbError::CancelledByUser());
+                }
+            }
+            if let Some(c) = shutdown {
+                if c.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(DcbError::CancelledByServer("server shutting down".to_string()));
                 }
             }
             let Some((page_id, mut stacked_idx)) = self.stack.pop() else {
@@ -1266,7 +1272,7 @@ mod tests {
         // Progressively iterate over events using batches
         let mut scanned: Vec<(Position, EventRecord)> = Vec::new();
         loop {
-            let batch = events_iterator.next_batch(3, None).unwrap();
+            let batch = events_iterator.next_batch(3, None, None).unwrap();
             if batch.is_empty() {
                 break;
             }
@@ -1398,7 +1404,7 @@ mod tests {
             // Progressively iterate over events using batches
             let mut scanned: Vec<(Position, EventRecord)> = Vec::new();
             loop {
-                let batch = events_iterator.next_batch(3, None).unwrap();
+                let batch = events_iterator.next_batch(3, None, None).unwrap();
                 if batch.is_empty() {
                     break;
                 }
@@ -1519,7 +1525,7 @@ mod tests {
             // Progressively iterate over events using batches
             let mut scanned: Vec<(Position, EventRecord)> = Vec::new();
             loop {
-                let batch = events_iterator.next_batch(3, None).unwrap();
+                let batch = events_iterator.next_batch(3, None, None).unwrap();
                 if batch.is_empty() {
                     break;
                 }
@@ -2025,7 +2031,7 @@ mod tests {
 
         let mut scanned = Vec::new();
         loop {
-            let batch = events_iterator.next_batch(10, None).unwrap();
+            let batch = events_iterator.next_batch(10, None, None).unwrap();
             if batch.is_empty() {
                 break;
             }

@@ -8,6 +8,7 @@ import typing
 __all__ = [
     "AppendCondition",
     "AuthenticationError",
+    "CancelledByServerError",
     "CancelledByUserError",
     "Client",
     "CorruptionError",
@@ -36,6 +37,9 @@ class AppendCondition:
     def __repr__(self) -> builtins.str: ...
 
 class AuthenticationError(builtins.PermissionError):
+    ...
+
+class CancelledByServerError(builtins.Exception):
     ...
 
 class CancelledByUserError(builtins.Exception):

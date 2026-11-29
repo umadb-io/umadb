@@ -129,6 +129,7 @@ pub fn writer_thread_pipelining(
                     tracking_info,
                     response_tx,
                     cancel,
+                    shutdown,
                 } => {
                     let mut total_events = events.len();
 
@@ -162,6 +163,7 @@ pub fn writer_thread_pipelining(
                         &snapshot,
                         &mut active_writer,
                         cancel,
+                        shutdown,
                     );
 
                     match &result {
@@ -189,6 +191,7 @@ pub fn writer_thread_pipelining(
                                 tracking_info,
                                 response_tx,
                                 cancel,
+                                shutdown,
                             }) => {
                                 let ev_len = events.len();
                                 let idx_in_batch = responders.len();
@@ -201,6 +204,7 @@ pub fn writer_thread_pipelining(
                                     &snapshot,
                                     &mut active_writer,
                                     cancel,
+                                    shutdown,
                                 );
 
                                 match &res_next {

@@ -522,6 +522,8 @@ pub enum DcbError {
     PageAlreadyDirty(u64),
     #[error("transport error: {0}")]
     TransportError(String),
+    #[error("cancelled by server")]
+    CancelledByServer(String),
     #[error("cancelled by user")]
     CancelledByUser(),
     #[error("timeout")]

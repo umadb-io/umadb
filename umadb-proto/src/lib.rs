@@ -170,6 +170,10 @@ pub fn status_from_dcb_error(e: DcbError) -> Status {
             Code::Internal,
             v1::error_response::ErrorType::Internal as i32,
         ),
+        DcbError::CancelledByServer(_) => (
+            Code::Cancelled,
+            v1::error_response::ErrorType::CancelledByServer as i32,
+        ),
         _ => (Code::Internal, v1::error_response::ErrorType::Io as i32),
     };
     let msg = e.to_string();
@@ -207,11 +211,15 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
             x if x == v1::error_response::ErrorType::Internal as i32 => {
                 DcbError::InternalError(err.message)
             }
+            x if x == v1::error_response::ErrorType::CancelledByServer as i32 => {
+                DcbError::CancelledByServer(err.message)
+            }
             _ => DcbError::Io(std::io::Error::other(err.message)),
         };
     }
     // Fallback: infer from gRPC code
     match status.code() {
+        Code::Cancelled => DcbError::CancelledByServer(status.message().to_string()),
         Code::Unauthenticated => DcbError::AuthenticationError(status.message().to_string()),
         Code::InvalidArgument => DcbError::InvalidArgument(status.message().to_string()),
         Code::FailedPrecondition => DcbError::IntegrityError(status.message().to_string()),
@@ -256,10 +264,70 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
                 }
             }
             // Fallback if we walked the whole chain and didn't find what we were looking for.
-            DcbError::Unknown(format!("{}", status))
+            DcbError::Unknown(format_status_chain(&status))
         }
         _ => DcbError::Io(std::io::Error::other(format!("gRPC error: {}", status))),
     }
+}
+
+fn format_status_chain(status: &Status) -> String {
+    let mut msg = status.to_string();
+    let mut prev = msg.clone();
+    let mut current = status.source();
+    while let Some(err) = current {
+        let segment = err.to_string();
+        if segment != prev {
+            msg = format!("{msg}: {segment}");
+            prev = segment;
+        }
+        current = err.source();
+    }
+    msg
+}
+
+pub fn max_message_bytes() -> Option<usize> {
+    if let Some(n) = std::env::var("UMADB_MAX_MESSAGE_BYTES")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+    {
+        return Some(n);
+    }
+    None
+}
+
+const DEFAULT_CONNECTION_WINDOW_BYTES: u32 = 8 * 1024 * 1024;
+const DEFAULT_STREAM_RESPONSE_CHANNEL_DEPTH: usize = 32;
+
+pub fn connection_window_bytes() -> u32 {
+    if let Some(n) = std::env::var("UMADB_CONNECTION_WINDOW_BYTES")
+        .ok()
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|n| *n > 0)
+    {
+        return n;
+    }
+    DEFAULT_CONNECTION_WINDOW_BYTES
+}
+
+
+pub fn stream_response_channel_depth() -> usize {
+    if let Some(n) = std::env::var("UMADB_STREAM_RESPONSE_CHANNEL_DEPTH")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .filter(|n| *n > 0)
+    {
+        return n;
+    }
+    DEFAULT_STREAM_RESPONSE_CHANNEL_DEPTH
+}
+
+pub fn mul_1_2_nearest_usize(x: usize) -> usize {
+    x.saturating_add(x.saturating_add(2) / 5)
+}
+
+pub fn div_2_ceil_u32(x: u32) -> u32 {
+    x.saturating_add(2) / 2
 }
 
 #[cfg(test)]
