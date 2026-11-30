@@ -605,21 +605,21 @@ impl Client {
     ///     url: The server URL (e.g., "http://localhost:50051" or "https://server:50051")
     ///     ca_path: Optional path to CA certificate for TLS
     ///     tls_domain: Optional domain name in CA certificate for TLS
-    ///     batch_size: Optional batch size for reading events
     ///     api_key: Optional API key for authenticating clients
+    ///     batch_size: Optional batch size for reading events
     ///
     ///
     /// Returns:
     ///     A connected UmaDB client
     #[new]
-    #[pyo3(signature = (url, ca_path=None, tls_domain=None, batch_size=None, api_key=None))]
+    #[pyo3(signature = (url, ca_path=None, tls_domain=None, api_key=None, batch_size=None))]
     fn new(
         py: Python<'_>,
         url: String,
         ca_path: Option<String>,
         tls_domain: Option<String>,
-        batch_size: Option<u32>,
         api_key: Option<String>,
+        batch_size: Option<u32>,
     ) -> PyResult<Self> {
         let client = umadb_client::UmaDbClient::new(url);
         let client = if let Some(ca) = ca_path {
@@ -632,13 +632,13 @@ impl Client {
         } else {
             client
         };
-        let client = if let Some(bs) = batch_size {
-            client.batch_size(bs)
+        let client = if let Some(k) = api_key {
+            client.api_key(k)
         } else {
             client
         };
-        let client = if let Some(k) = api_key {
-            client.api_key(k)
+        let client = if let Some(bs) = batch_size {
+            client.batch_size(bs)
         } else {
             client
         };

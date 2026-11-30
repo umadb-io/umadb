@@ -1650,16 +1650,16 @@ impl UmaDbClient {
         }
     }
 
-    pub fn api_key(self, api_key: impl Into<String>) -> Self {
+    pub fn tls_domain(self, domain: impl Into<String>) -> Self {
         Self {
-            api_key: Some(api_key.into()),
+            tls_domain: Some(domain.into()),
             ..self
         }
     }
 
-    pub fn tls_domain(self, domain: impl Into<String>) -> Self {
+    pub fn api_key(self, api_key: impl Into<String>) -> Self {
         Self {
-            tls_domain: Some(domain.into()),
+            api_key: Some(api_key.into()),
             ..self
         }
     }

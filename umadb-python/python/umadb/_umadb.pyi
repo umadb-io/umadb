@@ -55,7 +55,7 @@ class Client:
         r"""
         The server URL this client is connected to.
         """
-    def __new__(cls, url: builtins.str, ca_path: typing.Optional[builtins.str] = None, tls_domain: typing.Optional[builtins.str] = None, batch_size: typing.Optional[builtins.int] = None, api_key: typing.Optional[builtins.str] = None) -> Client:
+    def __new__(cls, url: builtins.str, ca_path: typing.Optional[builtins.str] = None, tls_domain: typing.Optional[builtins.str] = None, api_key: typing.Optional[builtins.str] = None, batch_size: typing.Optional[builtins.int] = None) -> Client:
         r"""
         Create a new UmaDB client
         
@@ -63,8 +63,8 @@ class Client:
             url: The server URL (e.g., "http://localhost:50051" or "https://server:50051")
             ca_path: Optional path to CA certificate for TLS
             tls_domain: Optional domain name in CA certificate for TLS
-            batch_size: Optional batch size for reading events
             api_key: Optional API key for authenticating clients
+            batch_size: Optional batch size for reading events
         
         
         Returns:
