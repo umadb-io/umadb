@@ -1,8 +1,8 @@
 # UmaDB Python Client
 
 The Python package `umadb` provides a synchronous client for reading and appending events to
-[UmaDB](https://umadb.io/) over its [gPRC API]((https://umadb.io/grpc-api.html)) using
-[Rust-powered bindings](https://umadb.io/rust-client.html) via [PyO3](https://pyo3.rs/).
+[UmaDB](https://umadb.io/) over its [gRPC API](https://umadb.io/grpc-api.html) using
+[Rust-powered bindings](https://umadb.io/clients/rust.html) via [PyO3](https://pyo3.rs/).
 
 It is adapted into the Python [eventsourcing](https://eventsourcing.readthedocs.io/en/stable/topics/dcb.html)
 library via the [eventsourcing-umadb](https://pypi.org/project/eventsourcing-umadb/) package.
@@ -10,28 +10,56 @@ library via the [eventsourcing-umadb](https://pypi.org/project/eventsourcing-uma
 
 ## Installation
 
-### From PyPI
-
-To install with pip, create and activate a virtual environment, then:
+To install with pip, create and activate a virtual environment:
 
 ```bash
 pip install umadb
 ```
 
-## Running the UmaDB Server from Python Package
-
-The package installs a server script named `umadb`.
+To add `umadb` to your project managed with `uv`:
 
 ```bash
-umadb --help
+uv add umadb
 ```
 
-This script starts the UmaDB server in-process via the Rust/PyO3 bindings (it does not require
+To add `umadb` to your project managed with `poetry`:
+
+```bash
+poetry add umadb
+```
+
+## Running the UmaDB Server from Python Package
+
+This Python package installs a server script named `umadb`.
+
+```bash
+umadb
+```
+
+Alternatively, you can run the server with Python using the installed package.
+
+```bash
+python -m umadb
+```
+
+Alternatively, you can start the server with `uvx` (no pre-install required).
+
+```bash
+uvx umadb
+```
+
+Similarly, you can start the server with `pipx` (no pre-install required).
+
+```bash
+pipx run umadb
+```
+
+This starts the UmaDB server in-process via the Rust/PyO3 bindings (it does not require
 an additional external `umadb` binary).
 
-### Script options
+### Server options
 
-The script supports the same key startup options as the Rust CLI:
+The server supports the same key startup options as the Rust CLI:
 
 - `--listen`
 - `--db-path`
@@ -41,7 +69,7 @@ The script supports the same key startup options as the Rust CLI:
 - `--read-method`
 - `--page-cache-max-pages`
 - `--page-cache-max-mb`
-- `--zero-fill-pages` / `--no-zero-fill-pages`
+- `--zero-fill-pages`
 
 ### Environment variables
 
@@ -95,7 +123,7 @@ class Client(
 | `ca_path`    | `str\|None` | Optional path to a PEM-encoded root/CA certificate for TLS connections (useful for self-signed servers).                                            |
 | `tls_domain` | `str\|None` | Optional override of the domain name used for TLS certificate verification and SNI.                                                                 |
 | `api_key`    | `str\|None` | Optional API key used for authenticating with the server.                                                                                           |
-| `batch_size` | `int\|None` | Optional hint for how many events to buffer per batch when reading. The server may cap this; a sensible default is used if unset..                  |
+| `batch_size` | `int\|None` | Optional hint for how many events to buffer per batch when reading. The server may cap this; a sensible default is used if unset.                  |
 
 ### Connection Examples
 
@@ -238,7 +266,7 @@ materialized views in CQRS. An optional `Query` can be provided to select by tag
 | Name        | Type          | Description                                                                                                                                                 |
 |-------------|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `query`     | `Query\|None` | Optional structured query to filter events (by tags, event types, etc).                                                                                     |
-| `start`     | `int\|None`   | Read events *from* this sequence number. Only events with positions greater than or equal will be returned (or less than or equal if `backwards` is `True`. |
+| `start`     | `int\|None`   | Read events *from* this sequence number. Only events with positions greater than or equal will be returned (less than or equal if `backwards` is `True`).|
 | `backwards` | `bool`        | If `True` events will be read backwards, either from the given position or from the last recorded event.                                                    |
 | `limit`     | `int\|None`   | Optional cap on the number of events to retrieve.                                                                                                           |
 
@@ -322,7 +350,7 @@ of the last recorded event when subscribing only to new events.
 
 ### Return Value
 
-Returns the position (`u64`) of the last recorded event in the event store, or `None` if no events have been recorded yet.
+Returns the position (`int`) of the last recorded event in the event store, or `None` if no events have been recorded yet.
 
 
 ## Getting Tracking Info
@@ -353,9 +381,9 @@ An `Event` represents a single event either to be appended or already stored in 
 | Field        | Type              | Description                                                   |
 |--------------|-------------------|---------------------------------------------------------------|
 | `event_type` | `str`             | The event’s logical type (e.g. `"UserRegistered"`).           |
-| `tags`       | `list<str>`       | Tags assigned to the event (used for filtering and indexing). |
+| `tags`       | `list[str]`       | Tags assigned to the event (used for filtering and indexing). |
 | `data`       | `bytes`           | Binary payload associated with the event.                     |
-| `uuid`       | `str\|None`       | Unique event ID.                                              |
+| `uuid`       | `UUID\|None`       | Unique event ID.                                              |
 | `metadata`   | `dict[str, str]`  | Optional string key/value pairs stored alongside the event.   |
 
 Idempotent support for append operations is activated by setting a UUID on appended events.
@@ -441,7 +469,7 @@ A `QueryItem` defines a criterion for matching events.
 | `types` | `list[str]` | List of event types (logical OR). |
 | `tags`  | `list[str]` | List of tags (logical AND).       |
 
-A `QueryItem` will match an `Event if:
+A `QueryItem` will match an `Event` if:
 * one of its `types` matches the `Event.event_type` or its `types` field is empty; AND
 * all of its `tags` match one of the `Event.tags` or its `tags` field is empty.
 
@@ -470,7 +498,7 @@ The Python client raises Python exceptions on error:
 - Transport/connection errors: `TransportError`
 - Authentication failures: `AuthenticationError`
 - Invalid argument errors: `ValueError`
-- Other internal errors: `RuntimeError` or `OSError`
+- Other errors: `RuntimeError`, `OSError`, `CorruptionError`
 
 Your application should catch these as appropriate.
 
