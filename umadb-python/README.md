@@ -463,7 +463,10 @@ Included in:
 
 The Python client raises Python exceptions on error:
 
+- Server start failure: `ServerStartError`
 - Integrity/condition failure: `IntegrityError`
+- Streaming response cancelled by server: `CancelledByServerError`
+- Streaming response cancelled by client: `CancelledByUserError`
 - Transport/connection errors: `TransportError`
 - Authentication failures: `AuthenticationError`
 - Invalid argument errors: `ValueError`
