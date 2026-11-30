@@ -45,4 +45,4 @@ umadb = "umadb.pytest_plugin"
 bindings = "pyo3"
 python-source = "python"
 exclude = ["python/**/__pycache__/*"]
-module-name = "umadb.umadb"
+module-name = "umadb._umadb"

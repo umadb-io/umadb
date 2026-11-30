@@ -12,13 +12,13 @@ use umadb_dcb;
 use umadb_dcb::{DcbError, DcbEventStoreSync};
 use uuid::Uuid;
 
-create_exception!(umadb.umadb, IntegrityError, PyValueError);
-create_exception!(umadb.umadb, TransportError, PyRuntimeError);
-create_exception!(umadb.umadb, CorruptionError, PyRuntimeError);
-create_exception!(umadb.umadb, AuthenticationError, PyPermissionError);
-create_exception!(umadb.umadb, ServerStartError, PyRuntimeError);
-create_exception!(umadb.umadb, CancelledByServerError, PyException);
-create_exception!(umadb.umadb, CancelledByUserError, PyException);
+create_exception!(umadb._umadb, IntegrityError, PyValueError);
+create_exception!(umadb._umadb, TransportError, PyRuntimeError);
+create_exception!(umadb._umadb, CorruptionError, PyRuntimeError);
+create_exception!(umadb._umadb, AuthenticationError, PyPermissionError);
+create_exception!(umadb._umadb, ServerStartError, PyRuntimeError);
+create_exception!(umadb._umadb, CancelledByServerError, PyException);
+create_exception!(umadb._umadb, CancelledByUserError, PyException);
 
 /// Convert `umadb_dcb::DcbError` to Python exception
 fn dcb_error_to_py_err(err: DcbError) -> PyErr {
@@ -885,7 +885,7 @@ fn run_server_from_args(py: Python<'_>, args: Vec<String>) -> PyResult<()> {
 define_stub_info_gatherer!(stub_info);
 
 /// UmaDB Python client module
-#[pymodule]
+#[pymodule(name = "_umadb")]
 fn umadb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Client>()?;
     m.add_class::<Event>()?;

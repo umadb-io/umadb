@@ -12,11 +12,8 @@ from typing import Any
 from unittest.case import skipIf
 from uuid import uuid4
 
-from umadb.umadb import CancelledByServerError
-
 from umadb import (
     AppendCondition,
-    Client,
     Event,
     IntegrityError,
     Query,
@@ -26,7 +23,7 @@ from umadb import (
     TransportError,
     cancel_all_stream_responses,
     CancelledByUserError,
-    ServingStatus,
+    ServingStatus, Client, CancelledByServerError,
 )
 from umadb.testing import umadb_client, umadb_server_url, umadb_server
 
