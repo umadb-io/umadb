@@ -876,7 +876,7 @@ pub fn process_append_request<T: MvccSnapshot>(
 ) -> DcbResult<u64> {
     // Check condition using read_conditional (limit 1), starting after the provided position
     if let Some(cond) = condition {
-        let from = cond.after.map(|after| Position(after + 1));
+        let from = cond.after.map(|after| Position(after.saturating_add(1)));
         let read_result1 = read_conditional(
             mvcc,
             &writer.dirty,
