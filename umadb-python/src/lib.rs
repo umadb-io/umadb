@@ -891,6 +891,7 @@ fn umadb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Event>()?;
     m.add_class::<SequencedEvent>()?;
     m.add_class::<ReadResponse>()?;
+    m.add_class::<Subscription>()?;
     m.add_class::<Query>()?;
     m.add_class::<QueryItem>()?;
     m.add_class::<AppendCondition>()?;
