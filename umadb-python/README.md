@@ -1,12 +1,10 @@
 # UmaDB Python Client
 
-The Python package `umadb` provides a synchronous client for reading and appending events to
-[UmaDB](https://umadb.io/) over its [gRPC API](https://umadb.io/grpc-api.html) using
-[Rust-powered bindings](https://umadb.io/clients/rust.html) via [PyO3](https://pyo3.rs/).
+The Python package `umadb` provides a Rust-powered [UmaDB](https://umadb.io/) server, and a synchronous Python client
+for reading and appending events via the [gRPC API](https://umadb.io/grpc-api.html).
 
 It is adapted into the Python [eventsourcing](https://eventsourcing.readthedocs.io/en/stable/topics/dcb.html)
 library via the [eventsourcing-umadb](https://pypi.org/project/eventsourcing-umadb/) package.
-
 
 ## Installation
 
@@ -28,15 +26,15 @@ To add `umadb` to your project managed with `poetry`:
 poetry add umadb
 ```
 
-## Running the UmaDB Server from Python Package
+## Running the UmaDB Server
 
-This Python package installs a server script named `umadb`.
+This Python package installs a Python script named `umadb` that starts the UmaDB server.
 
 ```bash
 umadb
 ```
 
-Alternatively, you can run the server with Python using the installed package.
+Alternatively, you can run the server with Python using the installed package directly.
 
 ```bash
 python -m umadb
@@ -54,12 +52,9 @@ Similarly, you can start the server with `pipx` (no pre-install required).
 pipx run umadb
 ```
 
-This starts the UmaDB server in-process via the Rust/PyO3 bindings (it does not require
-an additional external `umadb` binary).
-
 ### Server options
 
-The server supports the same key startup options as the Rust CLI:
+The server supports the following command-line options:
 
 - `--listen`
 - `--db-path`
