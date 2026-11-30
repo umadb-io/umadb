@@ -391,6 +391,18 @@ class TestUmaDbClient(unittest.TestCase):
             rate = num_per_iter / duration.total_seconds()
             print(f"After {(i + 1) * num_per_iter:} events, rate: {rate:.0f} events/s")
 
+    def test_event_too_large_for_page_size_raises_value_error(self) -> None:
+        events = [
+            Event(
+                event_type="X" * 5000,
+                data=b'',
+            ),
+        ]
+        with self.assertRaises(ValueError) as cm:
+            self.client.append(events)
+
+        self.assertEqual("invalid argument: event too large for page size", str(cm.exception))
+
 
 class TestBasicUsage(unittest.TestCase):
     """Tests mirroring ``umadb-python/examples/basic_usage.py``.
