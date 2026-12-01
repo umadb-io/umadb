@@ -186,8 +186,8 @@ impl DcbEventStoreSync for UmaDb {
     fn read(
         &self,
         query: Option<DcbQuery>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseSync + Send + 'static>> {
         let mvcc: &Mvcc = self.mvcc.as_ref();
@@ -1404,7 +1404,7 @@ mod tests {
             }],
         };
         let mut response = uma
-            .read(Some(query), None, false, None)
+            .read(Some(query), false, None, None)
             .expect("read events");
         let mut count = 0;
         let mut expected_position = 5;
@@ -1978,7 +1978,7 @@ mod tests {
         assert_eq!(store.head().unwrap(), Some(last));
 
         // Read all
-        let mut resp = store.read(None, None, false, None).unwrap();
+        let mut resp = store.read(None, false, None, None).unwrap();
         let (all, head) = resp.collect_with_head().unwrap();
         assert_eq!(head, Some(last));
         assert_eq!(all.len(), 2);
@@ -1986,7 +1986,7 @@ mod tests {
         assert_eq!(all[1].event.event_type, "TypeB");
 
         // Limit semantics: only first event returned and head equals that position
-        let mut resp_lim1 = store.read(None, None, false, Some(1)).unwrap();
+        let mut resp_lim1 = store.read(None, false, None, Some(1)).unwrap();
         let (only_one, head_lim1) = resp_lim1.collect_with_head().unwrap();
         assert_eq!(only_one.len(), 1);
         assert_eq!(only_one[0].event.event_type, "TypeA");
@@ -1999,13 +1999,13 @@ mod tests {
                 tags: vec!["foo".to_string()],
             }],
         };
-        let mut resp2 = store.read(Some(query), None, false, None).unwrap();
+        let mut resp2 = store.read(Some(query), false, None, None).unwrap();
         let out2 = resp2.next_batch().unwrap();
         assert_eq!(out2.len(), 2);
         assert!(out2.iter().all(|e| e.event.tags.iter().any(|t| t == "foo")));
 
         // After semantics: skip the first event
-        let mut resp3 = store.read(None, Some(all[0].position), false, None).unwrap();
+        let mut resp3 = store.read(None, false, Some(all[0].position), None).unwrap();
         let out3 = resp3.next_batch().unwrap();
         assert_eq!(out3.len(), 1);
         assert_eq!(out3[0].event.event_type, "TypeB");

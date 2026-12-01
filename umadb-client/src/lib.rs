@@ -1370,8 +1370,8 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
     async fn read<'a>(
         &'a self,
         query: Option<DcbQuery>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseAsync + Send + 'static>> {
         let query_proto = query.map(|q| q.into());
@@ -1590,13 +1590,13 @@ impl DcbEventStoreSync for SyncUmaDbClient {
     fn read(
         &self,
         query: Option<DcbQuery>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseSync + Send + 'static>> {
         let async_read_response = self
             .handle
-            .block_on(self.async_client.read(query, after, backwards, limit))?;
+            .block_on(self.async_client.read(query, backwards, after, limit))?;
 
         // Use the updated engine-backed constructor
         Ok(Box::new(SyncClientReadResponse::new(

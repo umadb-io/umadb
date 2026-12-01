@@ -185,7 +185,7 @@ async fn test_read_limit_head_consistency() {
             .expect("client 2 connect");
 
         let mut response = client2
-            .read(None, Some(0), false, None)
+            .read(None, false, Some(0), None)
             .expect("read unlimited");
 
         let batch = response.next_batch().expect("next batch");

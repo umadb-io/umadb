@@ -86,7 +86,7 @@ async fn grpc_append_with_tracking_enforces_monotonicity() {
         }],
     };
     let mut response = client
-        .read(Some(query), None, false, None)
+        .read(Some(query), false, None, None)
         .await
         .expect("appended events");
     let mut count = 0;
@@ -183,7 +183,7 @@ async fn grpc_append_with_tracking_only_no_events() {
         }],
     };
     let mut response = client
-        .read(Some(query), None, false, None)
+        .read(Some(query), false, None, None)
         .await
         .expect("read events");
     let mut count = 0;

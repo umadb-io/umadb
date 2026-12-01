@@ -662,25 +662,25 @@ impl Client {
     ///
     /// Args:
     ///     query: Optional Query to filter events
-    ///     after: Optional position to start reading (exclusive in direction of travel)
     ///     backwards: Whether to read backwards (default: False)
+    ///     after: Optional position to start reading (exclusive in direction of travel)
     ///     limit: Optional maximum number of events to read
     ///
     /// Returns:
     ///     List of SequencedEvent objects
-    #[pyo3(signature = (query=None, after=None, backwards=false, limit=None))]
+    #[pyo3(signature = (query=None, backwards=false, after=None, limit=None))]
     fn read(
         &self,
         py: Python<'_>,
         query: Option<Query>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> PyResult<ReadResponse> {
         let query_inner = query.map(|q| q.inner);
         let inner = self.inner.clone();
         let response_iter = py
-            .detach(move || inner.read(query_inner, after, backwards, limit))
+            .detach(move || inner.read(query_inner, backwards, after, limit))
             .map_err(dcb_error_to_py_err)?;
 
         Ok(ReadResponse {

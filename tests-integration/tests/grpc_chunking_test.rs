@@ -62,7 +62,7 @@ async fn read_response_is_chunked_when_payload_exceeds_grpc_limit() {
 
     // Read all events back.
     let mut resp = client
-        .read(None, None, false, None)
+        .read(None, false, None, None)
         .await
         .expect("read all");
 

@@ -615,8 +615,8 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                     let _permit = permit;
                     handler.read(
                         query_val,
-                        next_start,
                         backwards,
+                        next_start,
                         limit_val,
                         Some(cancel_for_blocking),
                         Some(shutdown_for_blocking),
@@ -901,8 +901,8 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
                     handler.read(
                         // TODO: Change to pass Arc down the stack.
                         query_val.as_deref().cloned(),
-                        next_read_start,
                         false,
+                        next_read_start,
                         batch_size_val,
                         Some(cancel_for_blocking),
                         Some(shutdown_for_blocking),

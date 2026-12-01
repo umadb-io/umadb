@@ -48,7 +48,7 @@ async fn client_sync_covers_all_methods() {
         assert!(p1 < p2 && p2 < p3);
 
         // Exercise: iterate over all events, then retrieve head()
-        let mut resp = client.read(None, None, false, None).expect("read all");
+        let mut resp = client.read(None, false, None, None).expect("read all");
         let mut positions = Vec::new();
         while let Some(item) = resp.next() {
             let ev = item.expect("stream item");
@@ -64,14 +64,14 @@ async fn client_sync_covers_all_methods() {
 
         // Exercise: collect_with_head via response
         let mut resp2 = client
-            .read(None, None, false, None)
+            .read(None, false, None, None)
             .expect("read for collect");
         let (events, head2) = resp2.collect_with_head().unwrap();
         assert_eq!(events.len(), 3);
         assert_eq!(head2, Some(p3));
 
         // Exercise: next_batch with a limit
-        let mut resp3 = client.read(None, None, false, None).expect("read batched");
+        let mut resp3 = client.read(None, false, None, None).expect("read batched");
         let b1 = resp3.next_batch().unwrap();
         assert_eq!(b1.len(), 2);
         let b2 = resp3.next_batch().unwrap();
@@ -200,7 +200,7 @@ async fn client_async_covers_all_methods() {
 
     // Exercise: iterate over stream, then get head()
     let mut resp = client
-        .read(None, None, false, None)
+        .read(None, false, None, None)
         .await
         .expect("read all");
     let mut positions = Vec::new();
@@ -214,7 +214,7 @@ async fn client_async_covers_all_methods() {
 
     // Exercise: next_batch with limit
     let mut resp2 = client
-        .read(None, None, false, None)
+        .read(None, false, None, None)
         .await
         .expect("read batched");
     let b1 = resp2.next_batch().await.unwrap();

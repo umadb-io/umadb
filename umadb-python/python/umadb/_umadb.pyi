@@ -70,14 +70,14 @@ class Client:
         Returns:
             A connected UmaDB client
         """
-    def read(self, query: typing.Optional[Query] = None, after: typing.Optional[builtins.int] = None, backwards: builtins.bool = False, limit: typing.Optional[builtins.int] = None) -> ReadResponse:
+    def read(self, query: typing.Optional[Query] = None, backwards: builtins.bool = False, after: typing.Optional[builtins.int] = None, limit: typing.Optional[builtins.int] = None) -> ReadResponse:
         r"""
         Read events from the event store
         
         Args:
             query: Optional Query to filter events
-            after: Optional position to start reading (exclusive in direction of travel)
             backwards: Whether to read backwards (default: False)
+            after: Optional position to start reading (exclusive in direction of travel)
             limit: Optional maximum number of events to read
         
         Returns:

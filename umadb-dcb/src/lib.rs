@@ -47,18 +47,18 @@ impl std::fmt::Debug for StreamCancelHandle {
 
 /// Non-async Rust interface for recording and retrieving events
 pub trait DcbEventStoreSync {
-    /// Reads events from the store based on the provided query and constraints
-    ///
-    /// Returns a `DcbReadResponseSync` that provides an iterator over all events,
-    /// unless 'from' is given then only those with position greater than 'after',
-    /// and unless any query items are given, then only those that match at least one
-    /// query item. An event matches a query item if its type is in the item types or
-    /// there are no item types, and if all the item tags are in the event tags.
+    /// Returns a `DcbReadResponseSync` that provides an iterator over matching events
+    /// in the direction of increasing sequence position unless `backwards` is true, and
+    /// from the beginning or end unless 'after' is given. All events will match unless
+    /// a query is provided that has at least one query item, then only those that match
+    /// at least one query item. An event matches a query item if its type is in the item
+    /// types or there are no item types, and if all the item tags are in the event tags.
+    /// The number of returned events can be limited by the `limit` argument.
     fn read(
         &self,
         query: Option<DcbQuery>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseSync + Send + 'static>>;
 
@@ -70,7 +70,7 @@ pub trait DcbEventStoreSync {
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<(Vec<DcbSequencedEvent>, Option<u64>)> {
-        let mut response = self.read(query, after, backwards, limit)?;
+        let mut response = self.read(query, backwards, after, limit)?;
         response.collect_with_head()
     }
 
@@ -153,18 +153,18 @@ pub trait DcbSubscriptionSync: Iterator<Item = DcbResult<DcbSequencedEvent>> + S
 /// Async Rust interface for recording and retrieving events
 #[async_trait]
 pub trait DcbEventStoreAsync: Send + Sync {
-    /// Reads events from the store based on the provided query and constraints
-    ///
-    /// Returns a `DcbReadResponseSync` that provides an iterator over all events,
-    /// unless 'after' is given then only those with position greater than 'after',
-    /// and unless any query items are given, then only those that match at least one
-    /// query item. An event matches a query item if its type is in the item types or
-    /// there are no item types, and if all the item tags are in the event tags.
+    /// Returns a `DcbReadResponseAsync` that provides an iterator over matching events
+    /// in the direction of increasing sequence position unless `backwards` is true, and
+    /// from the beginning or end unless 'after' is given. All events will match unless
+    /// a query is provided that has at least one query item, then only those that match
+    /// at least one query item. An event matches a query item if its type is in the item
+    /// types or there are no item types, and if all the item tags are in the event tags.
+    /// The number of returned events can be limited by the `limit` argument.
     async fn read<'a>(
         &'a self,
         query: Option<DcbQuery>,
-        after: Option<u64>,
         backwards: bool,
+        after: Option<u64>,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseAsync + Send + 'static>>;
 
@@ -176,7 +176,7 @@ pub trait DcbEventStoreAsync: Send + Sync {
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<(Vec<DcbSequencedEvent>, Option<u64>)> {
-        let mut response = self.read(query, after, backwards, limit).await?;
+        let mut response = self.read(query, backwards, after, limit).await?;
         response.collect_with_head().await
     }
 

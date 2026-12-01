@@ -21,7 +21,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Read events for a decision model
     let mut read_response = client
-        .read(Some(boundary.clone()), None, false, None)
+        .read(Some(boundary.clone()), false, None, None)
         .await?;
 
     // Build decision model

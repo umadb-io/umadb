@@ -21,7 +21,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     // Read events for a decision model
-    let mut read_response = client.read(Some(cb.clone()), None, false, None)?;
+    let mut read_response = client.read(Some(cb.clone()), false, None, None)?;
 
     // Build decision model
     while let Some(result) = read_response.next() {

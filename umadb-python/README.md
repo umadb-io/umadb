@@ -247,8 +247,8 @@ The `Client.read()` method returns recorded events from an UmaDB server.
 ```python
 def read(
     query: Query | None = None,
-    after: int | None = None,
     backwards: bool = False,
+    after: int | None = None,
     limit: int | None = None,
 ) -> ReadResponse:
     ...
@@ -261,8 +261,8 @@ materialized views in CQRS. An optional `Query` can be provided to select by tag
 | Name        | Type          | Description                                                                                                                                         |
 |-------------|---------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `query`     | `Query\|None` | Optional structured query to filter events (by tags, event types, etc).          |
-| `after`     | `int\|None`   | Read events after this sequence number, or before if `backwards` is `True`. |
 | `backwards` | `bool`        | If `True` events will be read backwards.                                           |
+| `after`     | `int\|None`   | Read events after this sequence number, or before if `backwards` is `True`. |
 | `limit`     | `int\|None`   | Optional cap on the number of events to retrieve.                                                                                                      |
 
 ### Return Value
@@ -279,7 +279,7 @@ client = Client("http://localhost:50051")
 # Filter by type(s) and tag(s)
 q = Query(items=[QueryItem(types=["example"], tags=["tag1", "tag2"])])
 
-resp = client.read(query=q, after=None, backwards=False, limit=None)
+resp = client.read(query=q, backwards=False, after=None, limit=None)
 for item in resp:
     print(f"Got event at position {item.position}: {item.event}")
 

@@ -93,8 +93,8 @@ impl UmaDbServerRequestHandler {
     pub fn read(
         &self,
         query: Option<DcbQuery>,
-        start: Option<u64>,
         backwards: bool,
+        start: Option<u64>,
         limit: Option<u32>,
         cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
         shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
