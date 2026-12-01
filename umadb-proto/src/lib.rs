@@ -13,6 +13,8 @@ pub mod v1 {
     tonic::include_proto!("umadb.v1");
 }
 
+pub const PROTOCOL_VERSION: u32 = 2; // bumped only when .proto wire behavior changes
+
 // Conversion functions between proto and API types
 
 impl From<v1::TrackingInfo> for TrackingInfo {
@@ -226,6 +228,14 @@ pub fn dcb_error_from_status(status: Status) -> DcbError {
         Code::DataLoss => DcbError::Corruption(status.message().to_string()),
         Code::Internal => DcbError::InternalError(status.message().to_string()),
         Code::Unavailable => DcbError::TransportError(format!("gRPC error: {}", status)),
+        Code::Unimplemented => {
+            let msg = if status.message().is_empty() {
+                "RPC method not implemented by server".to_string()
+            } else {
+                status.message().to_string()
+            };
+            DcbError::NotImplemented(msg)
+        },
         Code::Unknown => {
             if let Some(mut current_err) = status.source() {
                 // Check the top-level error and walk down the chain

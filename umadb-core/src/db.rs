@@ -195,7 +195,13 @@ impl DcbEventStoreSync for UmaDb {
 
         // Build query
         let q = query.unwrap_or(DcbQuery { items: vec![] });
-        let start = after.map(|after| if !backwards { after.saturating_add(1) } else { after.saturating_sub(1)});
+        let start = after.map(|after| {
+            if !backwards {
+                after.saturating_add(1)
+            } else {
+                after.saturating_sub(1)
+            }
+        });
 
         // Delegate to read_conditional
         let events = read_conditional(
@@ -1106,6 +1112,7 @@ pub fn clone_dcb_error(src: &DcbError) -> DcbError {
         DcbError::CancelledByUser() => DcbError::CancelledByUser(),
         DcbError::Timeout() => DcbError::Timeout(),
         DcbError::Unknown(err) => DcbError::Unknown(err.to_string()),
+        DcbError::NotImplemented(err) => DcbError::NotImplemented(err.to_string()),
     }
 }
 
@@ -1133,6 +1140,7 @@ pub fn shadow_for_batch_abort(src: &DcbError) -> DcbError {
         DcbError::CancelledByUser() => DcbError::CancelledByUser(),
         DcbError::Timeout() => DcbError::Timeout(),
         DcbError::Unknown(_) => DcbError::Unknown(msg),
+        DcbError::NotImplemented(err) => DcbError::NotImplemented(err.to_string()),
     }
 }
 

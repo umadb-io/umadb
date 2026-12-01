@@ -7,6 +7,8 @@ use umadb_dcb::{
     DcbAppendCondition, DcbEvent, DcbEventStoreAsync, DcbEventStoreSync, DcbQuery, DcbQueryItem,
 };
 use uuid::Uuid;
+use umadb_proto::PROTOCOL_VERSION;
+use umadb_server::SERVER_VERSION;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial]
@@ -24,6 +26,11 @@ async fn client_sync_covers_all_methods() {
             .batch_size(2)
             .connect()
             .expect("connect sync client");
+
+        // Get server info
+        let server_info = client.get_server_info().expect("no server info");
+        assert_eq!(server_info.version, SERVER_VERSION);
+        assert_eq!(server_info.protocol_version, PROTOCOL_VERSION);
 
         // Head on empty store should be None
         let empty_head = client.head().expect("head on empty");
@@ -176,6 +183,11 @@ async fn client_async_covers_all_methods() {
         .await
         .expect("connect async client");
 
+    // Get server info
+    let server_info = client.get_server_info().await.expect("failed to get server info");
+    assert_eq!(server_info.version, SERVER_VERSION);
+    assert_eq!(server_info.protocol_version, PROTOCOL_VERSION);
+    
     // Head on empty store should be None
     let empty_head = client.head().await.expect("head on empty");
     assert!(empty_head.is_none());

@@ -528,6 +528,8 @@ pub enum DcbError {
     CancelledByUser(),
     #[error("timeout")]
     Timeout(),
+    #[error("not implemented: {0}")]
+    NotImplemented(String),
     #[error("{0}")]
     Unknown(String),
 

@@ -1,5 +1,5 @@
 use parking_lot::Mutex;
-use pyo3::exceptions::{PyException, PyPermissionError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyException, PyNotImplementedError, PyPermissionError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use pyo3::{IntoPyObjectExt, wrap_pyfunction};
@@ -30,6 +30,7 @@ fn dcb_error_to_py_err(err: DcbError) -> PyErr {
         DcbError::CancelledByServer(msg) => CancelledByServerError::new_err(msg),
         DcbError::CancelledByUser() => CancelledByUserError::new_err(()),
         DcbError::AuthenticationError(msg) => AuthenticationError::new_err(msg),
+        DcbError::NotImplemented(msg) => PyNotImplementedError::new_err(msg),
         other => PyException::new_err(format!("{}", other)),
     }
 }
@@ -188,6 +189,33 @@ impl TrackingInfo {
         )
     }
 }
+
+/// Python wrapper for `umadb_client::ServerInfo`
+#[gen_stub_pyclass]
+#[pyclass]
+pub struct ServerInfo {
+    inner: umadb_client::ServerInfo,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl ServerInfo {
+    #[getter]
+    fn version(&self) -> String { self.inner.version.clone() }
+
+    #[getter]
+    fn protocol_version(&self) -> u32 {
+        self.inner.protocol_version
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ServerInfo(version='{}', protocol_version={})",
+            self.inner.version, self.inner.protocol_version
+        )
+    }
+}
+
 
 /// Python wrapper for `umadb_dcb::DcbQueryItem`
 #[gen_stub_pyclass]
@@ -765,6 +793,17 @@ impl Client {
             .map_err(dcb_error_to_py_err)
     }
 
+    /// Get information about the server
+    ///
+    /// Returns:
+    ///     ServerInfo with version and protocol version
+    fn get_server_info(&self, py: Python<'_>) -> PyResult<ServerInfo> {
+        let inner = self.inner.clone();
+        let server_info = py.detach(move || inner.get_server_info())
+            .map_err(dcb_error_to_py_err)?;
+        Ok(ServerInfo{ inner: server_info })
+    }
+
     /// Perform a unary health check for the given service name.
     ///
     /// Args:
@@ -896,6 +935,7 @@ fn umadb(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<QueryItem>()?;
     m.add_class::<AppendCondition>()?;
     m.add_class::<TrackingInfo>()?;
+    m.add_class::<ServerInfo>()?;
     m.add_class::<HealthWatch>()?;
     m.add_class::<ServingStatus>()?;
     m.add_function(wrap_pyfunction!(run_server_from_args, m)?)?;

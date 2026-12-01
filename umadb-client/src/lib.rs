@@ -31,6 +31,12 @@ use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 use tokio::sync::watch;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerInfo {
+    pub version: String,
+    pub protocol_version: u32,
+}
+
 /// A global watch channel for shutdown/cancel signals.
 static CANCEL_SENDER: OnceLock<watch::Sender<()>> = OnceLock::new();
 
@@ -1169,6 +1175,7 @@ pub struct AsyncUmaDbClient {
     // Tracks streams opened by this client so they can all be stopped on close/drop.
     registry: StreamRegistry,
     max_message_bytes: Option<usize>,
+    server_info: Option<ServerInfo>,
 }
 
 impl AsyncUmaDbClient {
@@ -1197,19 +1204,50 @@ impl AsyncUmaDbClient {
             ca_pem,
         });
 
-        Self::connect_with_tls_options(
+        let mut client = Self::connect_with_tls_options(
             url.clone(),
             client_tls_options,
             batch_size,
             api_key,
         )
-        .await
+        .await?;
+
+        match client.fetch_server_info().await {
+            Err(DcbError::NotImplemented(_)) => Ok(client),
+            Err(e) => Err(e),
+            Ok(server_info) => {
+                client.server_info = Some(server_info);
+                Ok(client)
+            },
+        }
     }
 
     pub async fn url(
         &self,
     ) -> String {
         self.url.clone()
+    }
+
+    pub async fn get_server_info(&self) -> DcbResult<ServerInfo> {
+        match self.server_info.clone() {
+            Some(server_info) => {Ok(server_info)}
+            None => {Err(DcbError::NotImplemented("GetServerInfo not implemented by server".to_string()))}
+        }
+    }
+
+    async fn fetch_server_info(&self) -> DcbResult<ServerInfo> {
+        let mut client = self.client.clone();
+        let body = umadb_proto::v1::ServerInfoRequest{};
+        let req = self.add_auth(Request::new(body))?;
+        let response = client
+            .get_server_info(req)
+            .await
+            .map_err(umadb_proto::dcb_error_from_status)?
+            .into_inner();
+        Ok(ServerInfo{
+            version: response.version,
+            protocol_version: response.protocol_version,
+        })
     }
 
     pub async fn subscribe(
@@ -1290,7 +1328,7 @@ impl AsyncUmaDbClient {
         Ok(watch)
     }
 
-    pub async fn connect_with_tls_options(
+    async fn connect_with_tls_options(
         url: String,
         tls_options: Option<ClientTlsOptions>,
         batch_size: Option<u32>,
@@ -1319,6 +1357,7 @@ impl AsyncUmaDbClient {
                     api_key,
                     registry: StreamRegistry::default(),
                     max_message_bytes,
+                    server_info: None,
                 })
             },
             Err(err) => {
@@ -1375,10 +1414,24 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseAsync + Send + 'static>> {
         let query_proto = query.map(|q| q.into());
+        let (start, after) = match self.server_info {
+            Some(_) => {(None, after)}
+            None => {
+                // For compatibility with servers <v0.8.1.
+                let start = after.map(|after| {
+                    if !backwards {
+                        after.saturating_add(1)
+                    } else {
+                        after.saturating_sub(1)
+                    }
+                });
+                (start, None)
+            }
+        };
         #[allow(deprecated)]
         let body = umadb_proto::v1::ReadRequest {
             query: query_proto,
-            start: None,
+            start,
             backwards: Some(backwards),
             limit,
             subscribe: None,
@@ -1498,6 +1551,13 @@ impl SyncUmaDbClient {
         self.async_client.url.clone()
     }
 
+    pub fn get_server_info(&self) -> DcbResult<ServerInfo> {
+        match self.async_client.server_info.clone() {
+            Some(server_info) => {Ok(server_info)}
+            None => {Err(DcbError::NotImplemented("GetServerInfo not implemented by server".to_string()))}
+        }
+    }
+
     /// Subscribe to events starting from an optional position.
     /// This is a convenience wrapper around the async client's Subscribe RPC.
     /// The returned iterator yields events indefinitely until cancelled or the stream ends.
@@ -1550,25 +1610,6 @@ impl SyncUmaDbClient {
             .block_on(self.async_client.watch_health(service))?;
         Ok(SyncHealthWatch::new(self.handle.clone(), async_watch))
     }
-
-    // pub fn connect_with_tls_options(
-    //     url: String,
-    //     tls_options: Option<ClientTlsOptions>,
-    //     batch_size: Option<u32>,
-    // ) -> DcbResult<Self> {
-    //     let (rt, handle) = Self::get_rt_handle();
-    //     let async_client = handle.block_on(AsyncUmaDbClient::connect_with_tls_options(
-    //         url,
-    //         tls_options,
-    //         batch_size,
-    //         None,
-    //     ))?;
-    //     Ok(Self {
-    //         async_client,
-    //         _runtime: rt, // Keep runtime alive for the client lifetime
-    //         handle,
-    //     })
-    // }
 
     fn get_rt_handle() -> (Option<Runtime>, Handle) {
         let (rt, handle) = {

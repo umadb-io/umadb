@@ -22,7 +22,7 @@ use tonic::server::NamedService;
 use tonic::transport::server::TcpIncoming;
 use prost::Message;
 use umadb_core::db::UmaDb;
-use umadb_proto::{connection_window_bytes, div_2_ceil_u32, max_message_bytes, mul_1_2_nearest_usize, status_from_dcb_error, stream_response_channel_depth};
+use umadb_proto::{connection_window_bytes, div_2_ceil_u32, max_message_bytes, mul_1_2_nearest_usize, status_from_dcb_error, stream_response_channel_depth, PROTOCOL_VERSION};
 
 mod handler;
 
@@ -447,6 +447,7 @@ fn readers_concurrency_limit() -> usize {
         .max(PER_CORE)
 }
 
+pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const DEFAULT_MAX_MESSAGE_BYTES: usize = 3_670_016; // 3.5 MiB
 const PER_EVENT_FRAMING_OVERHEAD: usize = 11;
 
@@ -1149,6 +1150,17 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
             })),
             Err(e) => Err(status_from_dcb_error(e)),
         }
+    }
+
+    async fn get_server_info(
+        &self,
+        request: Request<umadb_proto::v1::ServerInfoRequest>,
+    ) -> Result<Response<umadb_proto::v1::ServerInfoResponse>, Status> {
+        self.enforce_api_key(request.metadata())?;
+        Ok(Response::new(umadb_proto::v1::ServerInfoResponse {
+            version: SERVER_VERSION.to_string(),
+            protocol_version: PROTOCOL_VERSION,
+        }))
     }
 }
 

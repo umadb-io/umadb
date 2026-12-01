@@ -19,6 +19,7 @@ __all__ = [
     "QueryItem",
     "ReadResponse",
     "SequencedEvent",
+    "ServerInfo",
     "ServerStartError",
     "ServingStatus",
     "Subscription",
@@ -126,6 +127,13 @@ class Client:
         
         Returns:
             Optional position last recorded for this source (None if not set)
+        """
+    def get_server_info(self) -> ServerInfo:
+        r"""
+        Get information about the server
+        
+        Returns:
+            ServerInfo with version and protocol version
         """
     def check_health(self, service: builtins.str = '') -> ServingStatus:
         r"""
@@ -267,6 +275,17 @@ class SequencedEvent:
     def position(self) -> builtins.int: ...
     @property
     def tracking_info(self) -> typing.Optional[TrackingInfo]: ...
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class ServerInfo:
+    r"""
+    Python wrapper for `umadb_client::ServerInfo`
+    """
+    @property
+    def version(self) -> builtins.str: ...
+    @property
+    def protocol_version(self) -> builtins.int: ...
     def __repr__(self) -> builtins.str: ...
 
 class ServerStartError(builtins.RuntimeError):

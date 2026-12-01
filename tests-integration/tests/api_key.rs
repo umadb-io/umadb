@@ -36,10 +36,9 @@ async fn api_key_wrong_fails_over_tls() {
     client.head().await.expect("Failed to get head");
 
     // This should fail.
-    let client = server.client().tls_domain("localhost").api_key("wrong").connect_async().await.expect("Failed to connect");
+    // Get server info calls should fail with Unauthenticated mapped to AuthenticationError)
+    let err = server.client().tls_domain("localhost").api_key("wrong").connect_async().await.err().expect("should fail");
 
-    // Calls should fail with Unauthenticated mapped to TransportError/Io (depending on mapping)
-    let err = client.head().await.err().expect("head should fail");
     match err {
         DcbError::AuthenticationError(_) => {}
         other => panic!("unexpected error type: {:?}", other),
@@ -56,9 +55,8 @@ async fn api_key_rejected_over_insecure_http() {
     let client = server.client().connect_async().await.expect("Failed to connect");
     client.head().await.expect("Failed to get head");
 
-    let client = server.client().api_key("something").connect_async().await.expect("Failed to connect");
-    // This call to head() should fail.
-    let err = client.head().await.err().expect("Expected error");
+    // This should fail (the get_server_info() call fails).
+    let err = server.client().api_key("something").connect_async().await.err().expect("Didn't fail to connect");
 
     match err {
         DcbError::TransportError(msg) => assert_eq!(msg, "API key configured but TLS is not enabled; refusing to send credentials over insecure channel"),
