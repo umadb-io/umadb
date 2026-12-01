@@ -209,7 +209,7 @@ def main() -> None:
         print(f"    Got the expected failure: {ie}")
 
     print("    Checking tracking information gets returned with sequenced event...")
-    for sequenced in client.read(start=last):
+    for sequenced in client.read(backwards=True, limit=1):
         assert sequenced.tracking_info == tracking_info
         print("        Tracking information was returned with sequenced event")
 

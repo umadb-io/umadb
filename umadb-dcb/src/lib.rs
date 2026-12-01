@@ -57,7 +57,7 @@ pub trait DcbEventStoreSync {
     fn read(
         &self,
         query: Option<DcbQuery>,
-        start: Option<u64>,
+        after: Option<u64>,
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseSync + Send + 'static>>;
@@ -66,11 +66,11 @@ pub trait DcbEventStoreSync {
     fn read_with_head(
         &self,
         query: Option<DcbQuery>,
-        start: Option<u64>,
+        after: Option<u64>,
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<(Vec<DcbSequencedEvent>, Option<u64>)> {
-        let mut response = self.read(query, start, backwards, limit)?;
+        let mut response = self.read(query, after, backwards, limit)?;
         response.collect_with_head()
     }
 
@@ -163,7 +163,7 @@ pub trait DcbEventStoreAsync: Send + Sync {
     async fn read<'a>(
         &'a self,
         query: Option<DcbQuery>,
-        start: Option<u64>,
+        after: Option<u64>,
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseAsync + Send + 'static>>;

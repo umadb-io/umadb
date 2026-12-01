@@ -186,16 +186,16 @@ impl DcbEventStoreSync for UmaDb {
     fn read(
         &self,
         query: Option<DcbQuery>,
-        start: Option<u64>,
+        after: Option<u64>,
         backwards: bool,
         limit: Option<u32>,
     ) -> DcbResult<Box<dyn DcbReadResponseSync + Send + 'static>> {
         let mvcc: &Mvcc = self.mvcc.as_ref();
         let reader = mvcc.reader()?;
 
-        // Build query and after
+        // Build query
         let q = query.unwrap_or(DcbQuery { items: vec![] });
-        let from = start.map(Position);
+        let start = after.map(|after| if !backwards { after.saturating_add(1) } else { after.saturating_sub(1)});
 
         // Delegate to read_conditional
         let events = read_conditional(
@@ -204,7 +204,7 @@ impl DcbEventStoreSync for UmaDb {
             reader.events_tree_root_id,
             reader.tags_tree_root_id,
             q,
-            from,
+            start.map(Position),
             backwards,
             limit,
             false,
@@ -2004,9 +2004,8 @@ mod tests {
         assert_eq!(out2.len(), 2);
         assert!(out2.iter().all(|e| e.event.tags.iter().any(|t| t == "foo")));
 
-        // From semantics: skip the first event
-        let first_pos = all[0].position + 1;
-        let mut resp3 = store.read(None, Some(first_pos), false, None).unwrap();
+        // After semantics: skip the first event
+        let mut resp3 = store.read(None, Some(all[0].position), false, None).unwrap();
         let out3 = resp3.next_batch().unwrap();
         assert_eq!(out3.len(), 1);
         assert_eq!(out3[0].event.event_type, "TypeB");

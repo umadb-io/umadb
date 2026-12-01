@@ -62,30 +62,30 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event1.uuid, result[0].event.uuid);
     assert_eq!(head_position, head);
 
-    // Read all from position 2, expect no events (and head is None).
+    // Read all after position 1, expect no events (and head is None).
     let (result, head) = event_store
-        .read_with_head(None, Some(2), false, None)
+        .read_with_head(None, Some(1), false, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read all backwards from position 2, expect one event (and head is Some(1)).
+    // Read all backwards before position 3, expect one event (and head is Some(1)).
     let (result, head) = event_store
-        .read_with_head(None, Some(2), true, None)
+        .read_with_head(None, Some(3), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(head_position, head);
 
-    // Read all backwards from position 1, expect one event (and head is Some(1)).
+    // Read all backwards before position 2, expect one event (and head is Some(1)).
     let (result, head) = event_store
-        .read_with_head(None, Some(1), true, None)
+        .read_with_head(None, Some(2), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(Some(1), head);
 
-    // Read all backwards from position 0, expect no events (and head is Some(0)).
+    // Read all backwards before position 1, expect no events (and head is Some(0)).
     let (result, head) = event_store
-        .read_with_head(None, Some(0), true, None)
+        .read_with_head(None, Some(1), true, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(Some(0), head);
@@ -303,35 +303,35 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event1.data, result[2].event.data);
     assert_eq!(head_position, head);
 
-    // Read all start 2, expect two events.
+    // Read all after 1, expect two events.
     let (result, head) = event_store
-        .read_with_head(None, Some(2), false, None)
+        .read_with_head(None, Some(1), false, None)
         .unwrap();
     assert_eq!(2, result.len());
     assert_eq!(event2.data, result[0].event.data);
     assert_eq!(event3.data, result[1].event.data);
     assert_eq!(None, head);
 
-    // Read all backwards start 2, expect two events.
+    // Read all backwards before 3, expect two events.
     let (result, head) = event_store
-        .read_with_head(None, Some(2), true, None)
+        .read_with_head(None, Some(3), true, None)
         .unwrap();
     assert_eq!(2, result.len());
     assert_eq!(event2.data, result[0].event.data);
     assert_eq!(event1.data, result[1].event.data);
     assert_eq!(Some(2), head);
 
-    // Read all start 3, expect one event.
+    // Read all after 2, expect one event.
     let (result, head) = event_store
-        .read_with_head(None, Some(3), false, None)
+        .read_with_head(None, Some(2), false, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event3.data, result[0].event.data);
     assert_eq!(None, head);
 
-    // Read all backwards start 3, expect three events.
+    // Read all backwards before 4, expect three events.
     let (result, head) = event_store
-        .read_with_head(None, Some(3), true, None)
+        .read_with_head(None, Some(4), true, None)
         .unwrap();
     assert_eq!(3, result.len());
     assert_eq!(event3.data, result[0].event.data);
@@ -339,32 +339,32 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event1.data, result[2].event.data);
     assert_eq!(head_position, head);
 
-    // Read all start 2, limit 1, expect one event.
+    // Read all after 1, limit 1, expect one event.
     let (result, head) = event_store
-        .read_with_head(None, Some(2), false, Some(1))
+        .read_with_head(None, Some(1), false, Some(1))
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event2.data, result[0].event.data);
     assert_eq!(None, head);
 
-    // Read all start 2, backwards, limit 1, expect one event.
+    // Read all before 3, backwards, limit 1, expect one event.
     let (result, head) = event_store
-        .read_with_head(None, Some(2), true, Some(1))
+        .read_with_head(None, Some(3), true, Some(1))
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event2.data, result[0].event.data);
     assert_eq!(None, head);
 
-    // Read all start 11, limit 10, expect zero events.
+    // Read all after 10, limit 10, expect zero events.
     let (result, head) = event_store
-        .read_with_head(None, Some(11), false, Some(10))
+        .read_with_head(None, Some(10), false, Some(10))
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read all start 11, backwards, limit 10, expect three events.
+    // Read all before 12, backwards, limit 10, expect three events.
     let (result, head) = event_store
-        .read_with_head(None, Some(11), true, Some(10))
+        .read_with_head(None, Some(12), true, Some(10))
         .unwrap();
     assert_eq!(3, result.len());
     assert_eq!(event3.data, result[0].event.data);
@@ -372,61 +372,61 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event1.data, result[2].event.data);
     assert_eq!(None, head);
 
-    // Read type1 start 2, expect no events.
+    // Read type1 after 1, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_type1.clone()), Some(2), false, None)
+        .read_with_head(Some(query_type1.clone()), Some(1), false, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read type1 backwards start 2, expect one event.
+    // Read type1 backwards before 3, expect one event.
     let (result, head) = event_store
-        .read_with_head(Some(query_type1.clone()), Some(2), true, None)
+        .read_with_head(Some(query_type1.clone()), Some(3), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event1.data, result[0].event.data);
     assert_eq!(Some(2), head);
 
-    // Read tagX start 2, expect no events.
+    // Read tagX after 1, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_tag_x.clone()), Some(2), false, None)
+        .read_with_head(Some(query_tag_x.clone()), Some(1), false, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read tagX start 2, backwards, expect no events.
+    // Read tagX before 3, backwards, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_tag_x.clone()), Some(2), true, None)
+        .read_with_head(Some(query_tag_x.clone()), Some(3), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event1.data, result[0].event.data);
     assert_eq!(Some(2), head);
 
-    // Read tagX start 2, limit 1 expect no events.
+    // Read tagX after 1, limit 1 expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_tag_x.clone()), Some(2), false, Some(1))
+        .read_with_head(Some(query_tag_x.clone()), Some(1), false, Some(1))
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read tagX backwards start 2, limit 1 expect one event.
+    // Read tagX backwards before 3, limit 1 expect one event.
     let (result, head) = event_store
-        .read_with_head(Some(query_tag_x.clone()), Some(2), true, Some(1))
+        .read_with_head(Some(query_tag_x.clone()), Some(3), true, Some(1))
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event1.data, result[0].event.data);
     assert_eq!(None, head);
 
-    // Read type1 and tagX start 2, expect no events.
+    // Read type1 and tagX after 1, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_type1_tag_x.clone()), Some(2), false, None)
+        .read_with_head(Some(query_type1_tag_x.clone()), Some(1), false, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
-    // Read type1 and tagX, start 2, backwards, expect no events.
+    // Read type1 and tagX, before 3, backwards, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_type1_tag_x.clone()), Some(2), true, None)
+        .read_with_head(Some(query_type1_tag_x.clone()), Some(3), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event1.data, result[0].event.data);
@@ -558,16 +558,16 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event2.data, result[0].event.data);
     assert_eq!(head_position, head);
 
-    // Read events with type2 and tagA start 3, expect no events.
+    // Read events with type2 and tagA after 2, expect no events.
     let (result, head) = event_store
-        .read_with_head(Some(query_type2_tag_a.clone()), Some(3), false, None)
+        .read_with_head(Some(query_type2_tag_a.clone()), Some(2), false, None)
         .unwrap();
     assert_eq!(0, result.len());
     assert_eq!(None, head);
 
     // Backwards
     let (result, head) = event_store
-        .read_with_head(Some(query_type2_tag_a.clone()), Some(3), true, None)
+        .read_with_head(Some(query_type2_tag_a.clone()), Some(4), true, None)
         .unwrap();
     assert_eq!(1, result.len());
     assert_eq!(event2.data, result[0].event.data);
@@ -1109,7 +1109,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(head_position, head);
 
-    // Read student start position 3
+    // Read student after position 2
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1118,7 +1118,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![student_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             None,
         )
@@ -1126,7 +1126,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(2, result.len());
     assert_eq!(None, head);
 
-    // Read student backwards start position 3
+    // Read student backwards before position 4
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1135,7 +1135,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![student_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(4),
             true,
             None,
         )
@@ -1143,7 +1143,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(0, result.len());
     assert_eq!(Some(3), head);
 
-    // Read course start position 3
+    // Read course start after 2
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1152,7 +1152,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![course_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             None,
         )
@@ -1160,7 +1160,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(2, result.len());
     assert_eq!(None, head);
 
-    // Read course backwards start position 3
+    // Read course backwards before position 4
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1169,7 +1169,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![course_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(4),
             true,
             None,
         )
@@ -1177,7 +1177,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(0, result.len());
     assert_eq!(Some(3), head);
 
-    // Read joined course start position 3
+    // Read joined course after position 2
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1189,7 +1189,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     ],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             None,
         )
@@ -1197,7 +1197,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read joined course backwards start position 3
+    // Read joined course backwards before position 4
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1209,7 +1209,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     ],
                 }],
             }),
-            Some(3),
+            Some(4),
             true,
             None,
         )
@@ -1217,7 +1217,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(0, result.len());
     assert_eq!(Some(3), head);
 
-    // Read student start position 3 limit 1
+    // Read student after position 2 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1226,7 +1226,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![student_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             Some(1),
         )
@@ -1234,7 +1234,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read student backwards start position 13 limit 1
+    // Read student backwards before position 14 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1243,7 +1243,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![student_id.clone()],
                 }],
             }),
-            Some(13),
+            Some(14),
             true,
             Some(1),
         )
@@ -1251,7 +1251,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read course start position 3 limit 1
+    // Read course after position 2 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1260,7 +1260,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![course_id.clone()],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             Some(1),
         )
@@ -1268,7 +1268,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read course backwards start position 13 limit 1
+    // Read course backwards before position 14 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1277,7 +1277,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: vec![course_id.clone()],
                 }],
             }),
-            Some(13),
+            Some(14),
             true,
             Some(1),
         )
@@ -1285,7 +1285,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read joined course start position 3 limit 1
+    // Read joined course after position 2 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1297,7 +1297,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     ],
                 }],
             }),
-            Some(3),
+            Some(2),
             false,
             Some(1),
         )
@@ -1305,7 +1305,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(1, result.len());
     assert_eq!(None, head);
 
-    // Read joined course backwards start position 13 limit 1
+    // Read joined course backwards before position 14 limit 1
     let (result, head) = event_store
         .read_with_head(
             Some(DcbQuery {
@@ -1317,7 +1317,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     ],
                 }],
             }),
-            Some(13),
+            Some(14),
             true,
             Some(1),
         )
@@ -1400,7 +1400,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: event5.tags.clone(),
                 }],
             }),
-            Some(14),
+            Some(13),
             false,
             None,
         )
@@ -1437,7 +1437,7 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
                     tags: event5.tags.clone(),
                 }],
             }),
-            Some(14),
+            Some(13),
             false,
             None,
         )
