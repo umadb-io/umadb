@@ -667,7 +667,7 @@ impl Client {
     ///     limit: Optional maximum number of events to read
     ///
     /// Returns:
-    ///     List of SequencedEvent objects
+    ///     An iterable of SequencedEvent objects
     #[pyo3(signature = (query=None, backwards=false, after=None, limit=None))]
     fn read(
         &self,

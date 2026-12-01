@@ -81,7 +81,7 @@ class Client:
             limit: Optional maximum number of events to read
         
         Returns:
-            List of SequencedEvent objects
+            An iterable of SequencedEvent objects
         """
     def subscribe(self, query: typing.Optional[Query] = None, after: typing.Optional[builtins.int] = None) -> Subscription:
         r"""
