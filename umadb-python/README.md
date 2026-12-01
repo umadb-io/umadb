@@ -159,6 +159,7 @@ The `Client.append()` method writes new events to an UmaDB server.
 
 ```python
 def append(
+    self,
     events: list[Event],
     condition: AppendCondition | None = None,
     tracking_info: TrackingInfo | None = None,
@@ -246,6 +247,7 @@ The `Client.read()` method returns recorded events from an UmaDB server.
 
 ```python
 def read(
+    self,
     query: Query | None = None,
     backwards: bool = False,
     after: int | None = None,
@@ -295,6 +297,7 @@ keeping the stream open to deliver future events as they arrive.
 
 ```python
 def subscribe(
+    self,
     query: Query | None = None,
     after: int | None = None,
 ) -> Subscription:
