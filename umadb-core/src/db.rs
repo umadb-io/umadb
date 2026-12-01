@@ -876,14 +876,15 @@ pub fn process_append_request<T: MvccSnapshot>(
 ) -> DcbResult<u64> {
     // Check condition using read_conditional (limit 1), starting after the provided position
     if let Some(cond) = condition {
-        let from = cond.after.map(|after| Position(after.saturating_add(1)));
+        // TODO: Maybe, if after is u64::MAX, decide there are no matching events without reading.
+        let start = cond.after.map(|after| Position(after.saturating_add(1)));
         let read_result1 = read_conditional(
             mvcc,
             &writer.dirty,
             writer.events_tree_root_id,
             writer.tags_tree_root_id,
             cond.fail_if_events_match.clone(),
-            from,
+            start,
             false,
             Some(1),
             false,
@@ -902,7 +903,7 @@ pub fn process_append_request<T: MvccSnapshot>(
                         writer.tags_tree_root_id,
                         &events,
                         cond.fail_if_events_match.clone(),
-                        from,
+                        start,
                         cancel.clone(),
                         shutdown.clone(),
                     ) {
@@ -2622,11 +2623,11 @@ mod tests {
 
     #[test]
     #[serial]
-    fn empty_query_backwards_from_and_limit() {
+    fn empty_query_backwards_start_and_limit() {
         let (_tmp, mvcc, _input) = setup_db_with_standard_events();
         let reader = mvcc.reader().unwrap();
 
-        // Forwards: all events starting from position 1
+        // Forwards: all events starting at position 1
         let fwd = read_conditional(
             &mvcc,
             reader.events_tree_root_id,
@@ -2641,7 +2642,7 @@ mod tests {
         assert!(!fwd_pos.is_empty());
         assert!(fwd_pos.windows(2).all(|w| w[0] < w[1]));
 
-        // Backwards: all events (from=None) in descending order
+        // Backwards: all events (start=None) in descending order
         let back_all = read_conditional(
             &mvcc,
             reader.events_tree_root_id,
@@ -2657,7 +2658,7 @@ mod tests {
         fwd_rev.reverse();
         assert_eq!(fwd_rev, back_all_pos);
 
-        // Backwards with from=last should still return all (<= last)
+        // Backwards with start=last should still return all (<= last)
         let last = *fwd_pos.last().unwrap();
         let back_from_last = read_conditional(
             &mvcc,
@@ -2672,7 +2673,7 @@ mod tests {
         let back_from_last_pos: Vec<u64> = back_from_last.iter().map(|e| e.position).collect();
         assert_eq!(back_from_last_pos, fwd_rev);
 
-        // Backwards with from=last-1 should drop the very last element
+        // Backwards with start=last-1 should drop the very last element
         let back_from_before_last = read_conditional(
             &mvcc,
             reader.events_tree_root_id,
@@ -2743,7 +2744,7 @@ mod tests {
         fwd_rev.reverse();
         assert_eq!(back_all_pos, fwd_rev);
 
-        // from = just before the last matching position should drop the newest one in backwards order
+        // start just before the last matching position should drop the newest one in backwards order
         let last = *fwd_pos.last().unwrap();
         let back_from_before_last = read_conditional(
             &mvcc,
@@ -2796,7 +2797,7 @@ mod tests {
                 .all(|e| e.event.tags.iter().any(|t| t == "gamma"))
         );
 
-        // Backwards from=None should equal reverse of forwards
+        // Backwards start=None should equal reverse of forwards
         let back_all = read_conditional(
             &db,
             reader.events_tree_root_id,
@@ -2812,7 +2813,7 @@ mod tests {
         let back_all_pos: Vec<u64> = back_all.iter().map(|e| e.position).collect();
         assert_eq!(back_all_pos, fwd_rev);
 
-        // Backwards from=last should still return full reverse (<= last)
+        // Backwards start=last should still return full reverse (<= last)
         let last = *fwd_pos.last().unwrap();
         let back_from_last = read_conditional(
             &db,

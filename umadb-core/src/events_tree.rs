@@ -626,10 +626,10 @@ impl<'a, T: MvccSnapshot> EventIterator<'a, T> {
                             // println!(" - first visit");
                             // println!(" - keys: {:?}", internal.keys.clone());
                             // println!(" - child_ids: {:?}", internal.child_ids.clone());
-                            // println!(" - from: {:?}", self.from);
+                            // println!(" - start: {:?}", self.start);
 
                             stacked_idx = match &self.start {
-                                Some(from) => match internal.keys.binary_search(from) {
+                                Some(start) => match internal.keys.binary_search(start) {
                                     Ok(i) => Some(i + 1),
                                     Err(i) => Some(i),
                                 },
@@ -683,7 +683,7 @@ impl<'a, T: MvccSnapshot> EventIterator<'a, T> {
 
                             stacked_idx = if values_len > 0 {
                                 match &self.start {
-                                    Some(from) => match leaf.keys.binary_search(from) {
+                                    Some(start) => match leaf.keys.binary_search(start) {
                                         Ok(i) => Some(i),
                                         Err(i) => {
                                             if !self.backwards {
@@ -738,7 +738,7 @@ impl<'a, T: MvccSnapshot> EventIterator<'a, T> {
                                     // println!(" - last value, will remove");
                                 }
                             } else {
-                                // No key greater or equal to 'from' in this leaf
+                                // No key greater or equal to 'start' in this leaf
                                 // println!(" - value index out of range, why wasn't this removed?");
                                 remove_page = true;
                             }
@@ -1328,7 +1328,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_read_events_from_forwards() {
+    fn test_read_events_start_forwards() {
         // Setup a temporary database
         let (_temp_dir, db) = construct_db(128);
 
@@ -1380,9 +1380,9 @@ mod tests {
         let appended_len = appended.len();
         // println!("Appended number: {}", appended_len);
 
-        // Iterate through various 'from' positions.
+        // Iterate through various 'start' positions.
         for i in 0..appended_len + 2 {
-            let from = Position(i as u64);
+            let start = Some(Position(i as u64));
 
             // Start a reader
             let reader = db.reader().unwrap();
@@ -1390,7 +1390,7 @@ mod tests {
             let reader_tsn = reader.tsn;
             let dirty = FxHashMap::default();
             let mut events_iterator =
-                EventIterator::new(&db, &dirty, events_tree_root_id, Some(from), false);
+                EventIterator::new(&db, &dirty, events_tree_root_id, start, false);
 
             // Ensure the reader's tsn is registered while the iterator is alive
             {
@@ -1449,7 +1449,7 @@ mod tests {
 
     #[test]
     #[serial]
-    fn test_read_events_from_backwards() {
+    fn test_read_events_start_backwards() {
         // Setup a temporary database
         let (_temp_dir, db) = construct_db(128);
 
@@ -1501,9 +1501,9 @@ mod tests {
         let appended_len = appended.len();
         // println!("Appended number: {}", appended_len);
 
-        // Iterate through various 'from' positions.
+        // Iterate through various 'start' positions.
         for i in 0..appended_len + 2 {
-            let from = Position(i as u64);
+            let start = Position(i as u64);
 
             // Start a reader
             let reader = db.reader().unwrap();
@@ -1511,7 +1511,7 @@ mod tests {
             let reader_tsn = reader.tsn;
             let dirty = FxHashMap::default();
             let mut events_iterator =
-                EventIterator::new(&db, &dirty, events_tree_root_id, Some(from), true);
+                EventIterator::new(&db, &dirty, events_tree_root_id, Some(start), true);
 
             // Ensure the reader's tsn is registered while the iterator is alive
             {
@@ -1539,7 +1539,7 @@ mod tests {
                 );
             }
 
-            // Expected are strictly from the chosen 'from' position
+            // Expected are inclusively from the chosen 'start' position
             let mut expected: Vec<(Position, EventRecord)> = appended.clone();
             expected.truncate(i);
             expected.reverse();

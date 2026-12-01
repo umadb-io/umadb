@@ -60,7 +60,7 @@ message AppendCondition {
 message ReadRequest {
   // The filter criteria to apply. If omitted, all events are returned.
   optional Query query = 1;
-  // The sequence position to start reading from.
+  // The sequence position to start reading from (inclusive).
   optional uint64 start = 2;
   // If true, reads events in reverse order (from newest to oldest).
   optional bool backwards = 3;
@@ -70,6 +70,8 @@ message ReadRequest {
   optional bool subscribe = 5 [deprecated=true];
   // The maximum number of events to include in a single response chunk/batch.
   optional uint32 batch_size = 6;
+  // The sequence position to start reading after (exclusive) in the direction of travel.
+  optional uint64 after = 7;
 }
 
 // A chunk of historical events returned from a Read request.

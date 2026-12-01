@@ -677,7 +677,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
     // Return next batch (positions from a single page). Returns false if no more batches.
     fn next_batch(&mut self) -> bool {
         let tag = self.tag_hash;
-        let from = self.start;
+        let start = self.start;
         match self.state {
             IterState::NotStarted => {
                 // Descend the tags tree to find the entry for the tag
@@ -733,7 +733,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
                     }
                     if let Some(mut positions) = found_inline {
                         if !self.backwards {
-                            if let Some(f) = from {
+                            if let Some(f) = start {
                                 let start_idx = positions.partition_point(|p| *p < f);
                                 self.batch = positions.split_off(start_idx);
                             } else {
@@ -741,7 +741,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
                                 self.batch = positions;
                             }
                         } else {
-                            if let Some(f) = from {
+                            if let Some(f) = start {
                                 // take positions <= f and iterate in reverse order
                                 let end_idx = positions.partition_point(|p| *p <= f);
                                 self.batch = positions.drain(..end_idx).collect();
@@ -789,7 +789,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
                 match &page_ref.node {
                     Node::TagInternal(internal) => {
                         if stacked_idx.is_none() && !internal.keys.is_empty() {
-                            stacked_idx = match from {
+                            stacked_idx = match start {
                                 Some(f) => match internal.keys.binary_search(&f) {
                                     Ok(i) => Some(i + 1),
                                     Err(i) => Some(i),
@@ -830,7 +830,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
                     Node::TagLeaf(tleaf) => {
                         if !tleaf.positions.is_empty() {
                             if !backwards {
-                                if let Some(f) = from {
+                                if let Some(f) = start {
                                     let start_idx = tleaf.positions.partition_point(|p| *p < f);
                                     if start_idx < tleaf.positions.len() {
                                         let batch = tleaf.positions[start_idx..].to_vec();
@@ -840,7 +840,7 @@ impl<'a, T: MvccSnapshot> TagsTreeIterator<'a, T> {
                                     // No lower bound: entire leaf in forward order
                                     leaf_batch = Some(tleaf.positions.clone());
                                 }
-                            } else if let Some(f) = from {
+                            } else if let Some(f) = start {
                                 let end_idx = tleaf.positions.partition_point(|p| *p <= f);
                                 if end_idx > 0 {
                                     let mut batch: Vec<Position> =

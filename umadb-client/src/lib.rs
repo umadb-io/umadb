@@ -1383,6 +1383,7 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
             limit,
             subscribe: None,
             batch_size: self.batch_size,
+            after: None,
         };
         self.check_encoded_len(body.encoded_len(), "read request")?;
         let mut client = self.client.clone();

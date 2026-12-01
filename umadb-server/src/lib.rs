@@ -529,8 +529,24 @@ impl umadb_proto::v1::dcb_server::Dcb for UmaDbServer {
 
         // Convert protobuf query to DCB types
         let query: Option<DcbQuery> = read_request.query.map(|q| q.into());
-        let start = read_request.start;
         let backwards = read_request.backwards.unwrap_or(false);
+        let start = match (read_request.start, read_request.after) {
+            (Some(_), Some(_)) => {
+                return Err(status_from_dcb_error(DcbError::InvalidArgument(
+                    "cannot specify both 'start' and 'after'".to_string(),
+                )));
+            }
+            (Some(start), None) => Some(start),
+            (None, Some(after)) => {
+                if !backwards {
+                    // TODO: Maybe, if after is u64::MAX, decide there are no matching events without reading.
+                    Some(after.saturating_add(1))
+                } else {
+                    Some(after.saturating_sub(1))
+                }
+            }
+            (None, None) => None,
+        };
         let limit = read_request.limit;
         // Cap requested batch size.
         let batch_size = read_request

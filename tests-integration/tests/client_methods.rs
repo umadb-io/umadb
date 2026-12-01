@@ -117,13 +117,46 @@ async fn read_with_subscribe_true_returns_invalid_argument_error() {
         limit: None,
         subscribe: Some(true),
         batch_size: None,
+        after: None,
     };
     let err = client
         .read(Request::new(req_body))
         .await
         .expect_err("read(subscribe=true) should fail");
     assert_eq!(err.code(), tonic::Code::InvalidArgument);
-    assert!(err.message().contains("subscribe"));
+    assert_eq!(err.message(), "invalid argument: The `subscribe` argument of `read()` has been deprecated. Please call the `subscribe()` method instead.");
+
+    // Shutdown server
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn read_with_after_and_start_returns_invalid_argument_error() {
+    let server = TempServer::start_insecure().await;
+
+    // Build basic gRPC client directly from generated proto client.
+    let mut client = umadb_proto::v1::dcb_client::DcbClient::connect(server.url.clone())
+        .await
+        .expect("connect grpc client");
+
+    // Check we get an invalid argument error from effectively calling `read(subscribe=True)`.
+    #[allow(deprecated)]
+    let req_body = umadb_proto::v1::ReadRequest {
+        query: None,
+        start: Some(1),
+        backwards: None,
+        limit: None,
+        subscribe: None,
+        batch_size: None,
+        after: Some(1),
+    };
+    let err = client
+        .read(Request::new(req_body))
+        .await
+        .expect_err("read(start=Some(1), after=Some(1)) should fail");
+    assert_eq!(err.code(), tonic::Code::InvalidArgument);
+    assert_eq!(err.message(), "invalid argument: cannot specify both 'start' and 'after'");
 
     // Shutdown server
     server.shutdown().await;
