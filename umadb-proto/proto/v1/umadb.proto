@@ -60,7 +60,7 @@ message AppendCondition {
 message ReadRequest {
   // The filter criteria to apply. If omitted, all events are returned.
   optional Query query = 1;
-  // The sequence position to start reading from (inclusive).
+  // The sequence number to start reading from (inclusive).
   optional uint64 start = 2;
   // If true, reads events in reverse order (from newest to oldest).
   optional bool backwards = 3;
@@ -70,7 +70,7 @@ message ReadRequest {
   optional bool subscribe = 5 [deprecated=true];
   // The maximum number of events to include in a single response chunk/batch.
   optional uint32 batch_size = 6;
-  // The sequence position to start reading after (exclusive) in the direction of travel.
+  // The sequence number to start reading after (exclusive) in the direction of travel.
   optional uint64 after = 7;
 }
 
@@ -86,7 +86,7 @@ message ReadResponse {
 message SubscribeRequest {
   // The filter criteria for the events you want to listen to.
   optional Query query = 1;
-  // The sequence position to start subscribing from (allows resuming a disconnected stream).
+  // The sequence number to start subscribing from (exclusive).
   optional uint64 after = 2;
   // The maximum number of events to buffer/send in a single stream push.
   optional uint32 batch_size = 3;
@@ -101,7 +101,7 @@ message SubscribeResponse {
 message TrackingInfo {
   // The unique identifier of the consumer, projection, or system tracking the events.
   string source = 1;
-  // The sequence position up to which the source has successfully processed.
+  // The sequence number up to which the source has successfully processed.
   uint64 position = 2;
 }
 

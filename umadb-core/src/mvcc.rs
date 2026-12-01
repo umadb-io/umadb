@@ -1032,7 +1032,7 @@ impl Writer {
         let header_page = mvcc.get_latest_header_page()?;
         let header_node = header_page.as_header_node()?;
 
-        // Set values from the header: TSN, root page IDs, next page Id, next sequence position.
+        // Set values from the header: TSN, root page IDs, next page Id, next sequence number.
         self.header_page = header_page.clone();
         self.tsn = Tsn(header_node.tsn.0 + 1);
         self.next_page_id = header_node.next_page_id;

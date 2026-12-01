@@ -48,7 +48,7 @@ impl std::fmt::Debug for StreamCancelHandle {
 /// Non-async Rust interface for recording and retrieving events
 pub trait DcbEventStoreSync {
     /// Returns a `DcbReadResponseSync` that provides an iterator over matching events
-    /// in the direction of increasing sequence position unless `backwards` is true, and
+    /// in the direction of increasing sequence number unless `backwards` is true, and
     /// from the beginning or end unless 'after' is given. All events will match unless
     /// a query is provided that has at least one query item, then only those that match
     /// at least one query item. An event matches a query item if its type is in the item
@@ -154,7 +154,7 @@ pub trait DcbSubscriptionSync: Iterator<Item = DcbResult<DcbSequencedEvent>> + S
 #[async_trait]
 pub trait DcbEventStoreAsync: Send + Sync {
     /// Returns a `DcbReadResponseAsync` that provides an iterator over matching events
-    /// in the direction of increasing sequence position unless `backwards` is true, and
+    /// in the direction of increasing sequence number unless `backwards` is true, and
     /// from the beginning or end unless 'after' is given. All events will match unless
     /// a query is provided that has at least one query item, then only those that match
     /// at least one query item. An event matches a query item if its type is in the item

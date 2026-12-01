@@ -117,7 +117,7 @@ async fn do_some_work(
     }
     let elapsed = start.elapsed();
 
-    // Get the current head position (sequence position)
+    // Get the current head position (sequence number)
     let head_position = client
         .head()
         .await
