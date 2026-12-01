@@ -38,7 +38,21 @@ pub fn tags_tree_insert<T: MvccSnapshot>(
     loop {
         let current_page_ref = writer.get_page_ref(mvcc, current_page_id)?;
         match &current_page_ref.node {
-            Node::TagsLeaf(_) => break,
+            // Positions are appended in strictly non-decreasing order, so if `pos`
+            // is already recorded inline for `tag` (e.g. duplicate tags or a tag-hash
+            // collision on the same event), it must be the last element.
+            // Returning early here is safe because we have only read immutable page
+            // refs so far—no pages have been COW-dirtied or allocated yet, so no
+            // parent child-ID replacements need to be propagated up `stack`.
+            Node::TagsLeaf(leaf) => {
+                if let Ok(i) = leaf.keys.binary_search(&tag)
+                    && leaf.values[i].root_id == PageID(0)
+                    && leaf.values[i].positions.last() == Some(&pos)
+                {
+                    return Ok(());
+                }
+                break
+            },
             Node::TagsInternal(internal_node) => {
                 if verbose {
                     println!("{:?} is TagsInternal node", current_page_ref.page_id);
@@ -189,26 +203,28 @@ pub fn tags_tree_insert<T: MvccSnapshot>(
                 let leaf_page = writer.get_mut_dirty(dirty_leaf_id)?;
                 match &mut leaf_page.node {
                     Node::TagLeaf(tleaf) => {
-                        tleaf.positions.push(pos);
-                        let page_bytes =
-                            crate::page::PAGE_HEADER_SIZE + tleaf.calc_serialized_size();
-                        if page_bytes > page_size {
-                            // Move last pos to a new right leaf
-                            let last_pos = tleaf
-                                .pop_last_position()
-                                .map_err(|e| DcbError::DatabaseCorrupted(format!("{e}")))?;
-                            let right_id = {
-                                let id = writer.alloc_page_id();
-                                let page = Page::new(
-                                    id,
-                                    Node::TagLeaf(TagLeafNode {
-                                        positions: vec![last_pos],
-                                    }),
-                                );
-                                writer.insert_dirty(page)?;
-                                id
-                            };
-                            split_info = Some((last_pos, right_id));
+                        if tleaf.positions.last() != Some(&pos) {
+                            tleaf.positions.push(pos);
+                            let page_bytes =
+                                crate::page::PAGE_HEADER_SIZE + tleaf.calc_serialized_size();
+                            if page_bytes > page_size {
+                                // Move last pos to a new right leaf
+                                let last_pos = tleaf
+                                    .pop_last_position()
+                                    .map_err(|e| DcbError::DatabaseCorrupted(format!("{e}")))?;
+                                let right_id = {
+                                    let id = writer.alloc_page_id();
+                                    let page = Page::new(
+                                        id,
+                                        Node::TagLeaf(TagLeafNode {
+                                            positions: vec![last_pos],
+                                        }),
+                                    );
+                                    writer.insert_dirty(page)?;
+                                    id
+                                };
+                                split_info = Some((last_pos, right_id));
+                            }
                         }
                     }
                     _ => {

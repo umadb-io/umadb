@@ -247,7 +247,7 @@ impl DcbEventStoreSync for UmaDb {
         condition: Option<DcbAppendCondition>,
         tracking_info: Option<TrackingInfo>,
     ) -> DcbResult<u64> {
-        if events.is_empty() {
+        if events.is_empty() && condition.is_none() && tracking_info.is_none() {
             return Ok(0);
         }
         let mvcc = &self.mvcc;
@@ -536,8 +536,8 @@ fn unconditional_append_event_values<T: MvccSnapshot>(
         let (inline_value, inline_size_diff) = inline_value_and_size_diff;
         match &inline_value {
             EventValue::Inline(record) => {
-                for tag in record.tags.iter() {
-                    tags_tree_insert(mvcc, writer, tag_to_hash(tag), position)?;
+                for tag_hash in record.tags.iter().map(|t| tag_to_hash(t)).unique() {
+                    tags_tree_insert(mvcc, writer, tag_hash, position)?;
                 }
             }
             EventValue::Overflow { .. } => {
@@ -1025,6 +1025,9 @@ pub fn is_request_idempotent<T: MvccSnapshot>(
     cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     shutdown: Option<Arc<std::sync::atomic::AtomicBool>>,
 ) -> DcbResult<Option<u64>> {
+    if events.is_empty() {
+        return Ok(None);
+    }
     // Check events for event IDs. If all have events IDs then
     // call read_conditional again with limit=event.len() and then
     // see if all events have matching UUIDs.
@@ -1057,7 +1060,7 @@ pub fn is_request_idempotent<T: MvccSnapshot>(
                 let mut found_event_ids: Vec<Option<Uuid>> = vec![];
                 let found_events_len = found_events.len();
                 if found_events_len == submitted_events_len {
-                    let last_found_event = &found_events[found_events_len - 1];
+                    let Some(last_found_event) = found_events.last() else { return Ok(None); };
                     let last_found_event_position = last_found_event.position;
                     for found_event in found_events {
                         found_event_ids.push(found_event.event.uuid);

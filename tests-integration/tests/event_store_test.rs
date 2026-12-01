@@ -2,9 +2,7 @@ use serial_test::serial;
 use tempfile::tempdir;
 use umadb_client::UmaDbClient;
 use umadb_core::db::UmaDb;
-use umadb_dcb::{
-    DcbAppendCondition, DcbError, DcbEvent, DcbEventStoreSync, DcbQuery, DcbQueryItem,
-};
+use umadb_dcb::{DcbAppendCondition, DcbError, DcbEvent, DcbEventStoreSync, DcbQuery, DcbQueryItem, TrackingInfo};
 use uuid::Uuid;
 use tests_integration::TempServer;
 
@@ -1448,6 +1446,286 @@ pub fn dcb_event_store_test<T: DcbEventStoreSync>(event_store: &T) {
     assert_eq!(event5.uuid, result[0].event.uuid);
 }
 
+pub fn dcb_event_store_edge_cases_test<T: DcbEventStoreSync>(event_store: &T) {
+    // --- 1. Empty store read_with_head edge cases ---
+    assert_eq!((0, None), {
+        let (e, h) = event_store.read_with_head(None, Some(0), false, None).unwrap();
+        (e.len(), h)
+    });
+    assert_eq!((0, None), {
+        let (e, h) = event_store.read_with_head(None, Some(5), false, None).unwrap();
+        (e.len(), h)
+    });
+    assert_eq!((0, None), {
+        let (e, h) = event_store.read_with_head(None, Some(5), true, None).unwrap();
+        (e.len(), h)
+    });
+    assert_eq!((0, None), {
+        let (e, h) = event_store.read_with_head(None, None, false, Some(5)).unwrap();
+        (e.len(), h)
+    });
+    assert_eq!((0, None), {
+        let (e, h) = event_store.read_with_head(None, Some(5), true, Some(5)).unwrap();
+        (e.len(), h)
+    });
+
+    // Baseline empty append (no condition, no tracking) -> Ok(0)
+    assert_eq!(0, event_store.append(vec![], None, None).unwrap());
+    assert_eq!(None, event_store.head().unwrap());
+
+    // Empty append WITH tracking on empty store must record tracking!
+    // (Catches Bug 2 in UmaDb::append where `if events.is_empty() { return Ok(0); }` skipped tracking)
+    assert_eq!(None, event_store.get_tracking_info("upstream-a").unwrap());
+    let pos = event_store
+        .append(
+            vec![],
+            None,
+            Some(TrackingInfo {
+                source: "upstream-a".to_string(),
+                position: 10,
+            }),
+        )
+        .unwrap();
+    assert_eq!(0, pos);
+    assert_eq!(
+        Some(10),
+        event_store.get_tracking_info("upstream-a").unwrap()
+    );
+
+    // --- 2. Populate events covering untagged, multi-tag, and duplicate-tag cases ---
+    let e1 = DcbEvent {
+        event_type: "TypeA".to_string(),
+        data: b"1".to_vec(),
+        tags: vec!["tag1".to_string()],
+        uuid: Some(Uuid::new_v4()),
+        metadata: Vec::new(),
+    };
+    let e2 = DcbEvent {
+        event_type: "TypeB".to_string(),
+        data: b"2".to_vec(),
+        tags: vec!["tag1".to_string(), "tag2".to_string()],
+        uuid: Some(Uuid::new_v4()),
+        metadata: Vec::new(),
+    };
+    let e3 = DcbEvent {
+        event_type: "TypeC".to_string(),
+        data: b"3".to_vec(),
+        tags: vec![], // untagged event
+        uuid: Some(Uuid::new_v4()),
+        metadata: Vec::new(),
+    };
+    let e4 = DcbEvent {
+        event_type: "TypeD".to_string(),
+        data: b"4".to_vec(),
+        // Duplicate tag on event: verify tags_tree handles it and read doesn't duplicate the event
+        tags: vec!["tag2".to_string(), "tag3".to_string(), "tag2".to_string()],
+        uuid: Some(Uuid::new_v4()),
+        metadata: Vec::new(),
+    };
+    assert_eq!(
+        4,
+        event_store
+            .append(
+                vec![e1.clone(), e2.clone(), e3.clone(), e4.clone()],
+                None,
+                None,
+            )
+            .unwrap()
+    );
+
+    // --- 3. Empty events with failing and passing DcbAppendCondition ---
+    // (Catches Bug 1: panic in `is_request_idempotent` on empty `events` slice!)
+    let failing_cond = DcbAppendCondition {
+        fail_if_events_match: DcbQuery {
+            items: vec![DcbQueryItem {
+                types: vec![],
+                tags: vec!["tag1".to_string()],
+            }],
+        },
+        after: None,
+    };
+    let passing_cond = DcbAppendCondition {
+        fail_if_events_match: DcbQuery {
+            items: vec![DcbQueryItem {
+                types: vec![],
+                tags: vec!["tag1".to_string()],
+            }],
+        },
+        after: Some(2),
+    };
+
+    let err = event_store.append(vec![], Some(failing_cond.clone()), None);
+    assert!(
+        matches!(err, Err(DcbError::IntegrityError(_))),
+        "Expected IntegrityError for empty events with failing condition, got {:?}",
+        err
+    );
+
+    // Empty events + failing condition + tracking MUST NOT commit tracking!
+    let err = event_store.append(
+        vec![],
+        Some(failing_cond.clone()),
+        Some(TrackingInfo {
+            source: "upstream-a".to_string(),
+            position: 20,
+        }),
+    );
+    assert!(matches!(err, Err(DcbError::IntegrityError(_))));
+    assert_eq!(
+        Some(10),
+        event_store.get_tracking_info("upstream-a").unwrap()
+    );
+
+    // Empty events + passing condition + tracking MUST advance tracking and return Ok(0)
+    let pos = event_store
+        .append(
+            vec![],
+            Some(passing_cond.clone()),
+            Some(TrackingInfo {
+                source: "upstream-a".to_string(),
+                position: 20,
+            }),
+        )
+        .unwrap();
+    assert_eq!(0, pos);
+    assert_eq!(
+        Some(20),
+        event_store.get_tracking_info("upstream-a").unwrap()
+    );
+
+    // Non-empty events + passing condition + non-increasing tracking MUST fail and NOT append events!
+    let err = event_store.append(
+        vec![DcbEvent {
+            event_type: "TypeE".to_string(),
+            data: b"5".to_vec(),
+            tags: vec![],
+            uuid: None,
+            metadata: Vec::new(),
+        }],
+        Some(passing_cond),
+        Some(TrackingInfo {
+            source: "upstream-a".to_string(),
+            position: 20, // duplicate/non-increasing!
+        }),
+    );
+    assert!(matches!(err, Err(DcbError::IntegrityError(_))));
+    assert_eq!(Some(4), event_store.head().unwrap());
+
+    // --- 4. Forward limit `head` semantics when last_event_position != db_head ---
+    let q_tag1 = DcbQuery {
+        items: vec![DcbQueryItem {
+            types: vec![],
+            tags: vec!["tag1".to_string()], // matches pos 1 and 2, while db_head is 4
+        }],
+    };
+    let (res, head) = event_store
+        .read_with_head(Some(q_tag1.clone()), None, false, Some(1))
+        .unwrap();
+    assert_eq!(1, res.len());
+    assert_eq!(Some(1), head); // last_event_position (1), NOT db_head (4)
+
+    let (res, head) = event_store
+        .read_with_head(Some(q_tag1), None, false, Some(2))
+        .unwrap();
+    assert_eq!(2, res.len());
+    assert_eq!(Some(2), head); // last_event_position (2), NOT db_head (4)
+
+    let q_missing = DcbQuery {
+        items: vec![DcbQueryItem {
+            types: vec![],
+            tags: vec!["nonexistent".to_string()],
+        }],
+    };
+    let (res, head) = event_store
+        .read_with_head(Some(q_missing.clone()), None, false, Some(5))
+        .unwrap();
+    assert_eq!(0, res.len());
+    assert_eq!(None, head); // 0 matched with a limit -> None!
+
+    // --- 5. Mixed tagged + untagged query, multi-type query, wildcard item, duplicate tags ---
+    // Duplicate tag on e4 should return e4 once, both forwards and backwards
+    let q_tag2 = DcbQuery {
+        items: vec![DcbQueryItem {
+            types: vec![],
+            tags: vec!["tag2".to_string()],
+        }],
+    };
+    let (res_fwd, _) = event_store
+        .read_with_head(Some(q_tag2.clone()), None, false, None)
+        .unwrap();
+    assert_eq!(vec![2, 4], res_fwd.iter().map(|e| e.position).collect::<Vec<_>>());
+    let (res_bwd, _) = event_store
+        .read_with_head(Some(q_tag2), None, true, None)
+        .unwrap();
+    assert_eq!(vec![4, 2], res_bwd.iter().map(|e| e.position).collect::<Vec<_>>());
+
+    // Duplicate tags in DcbQueryItem
+    let q_dup_query_tags = DcbQuery {
+        items: vec![DcbQueryItem {
+            types: vec![],
+            tags: vec!["tag1".to_string(), "tag1".to_string(), "tag2".to_string()],
+        }],
+    };
+    let (res, _) = event_store
+        .read_with_head(Some(q_dup_query_tags), None, false, None)
+        .unwrap();
+    assert_eq!(vec![2], res.iter().map(|e| e.position).collect::<Vec<_>>());
+
+    // Mixed tagged item + untagged type-only item (triggers fallback scan in UmaDb)
+    let q_mixed = DcbQuery {
+        items: vec![
+            DcbQueryItem {
+                types: vec![],
+                tags: vec!["tag1".to_string(), "tag2".to_string()], // matches e2 (pos 2)
+            },
+            DcbQueryItem {
+                types: vec!["TypeC".to_string()],
+                tags: vec![], // matches e3 (pos 3)
+            },
+        ],
+    };
+    let (res_fwd, _) = event_store
+        .read_with_head(Some(q_mixed.clone()), None, false, None)
+        .unwrap();
+    assert_eq!(vec![2, 3], res_fwd.iter().map(|e| e.position).collect::<Vec<_>>());
+    let (res_bwd, _) = event_store
+        .read_with_head(Some(q_mixed.clone()), None, true, None)
+        .unwrap();
+    assert_eq!(vec![3, 2], res_bwd.iter().map(|e| e.position).collect::<Vec<_>>());
+
+    // Mixed query in DcbAppendCondition
+    let err = event_store.append(
+        vec![DcbEvent {
+            event_type: "TypeE".to_string(),
+            data: b"5".to_vec(),
+            tags: vec![],
+            uuid: None,
+            metadata: Vec::new(),
+        }],
+        Some(DcbAppendCondition {
+            fail_if_events_match: q_mixed,
+            after: Some(2), // pos 3 (TypeC) still conflicts!
+        }),
+        None,
+    );
+    assert!(matches!(err, Err(DcbError::IntegrityError(_))));
+
+    // Wildcard item alongside non-matching item matches ALL events
+    let q_wildcard = DcbQuery {
+        items: vec![
+            q_missing.items[0].clone(),
+            DcbQueryItem {
+                types: vec![],
+                tags: vec![],
+            },
+        ],
+    };
+    let (res, _) = event_store
+        .read_with_head(Some(q_wildcard), None, true, None)
+        .unwrap();
+    assert_eq!(vec![4, 3, 2, 1], res.iter().map(|e| e.position).collect::<Vec<_>>());
+}
+
 #[test]
 fn test_direct_event_store() {
     let temp_dir = tempdir().unwrap();
@@ -1472,6 +1750,33 @@ async fn test_client_server_event_store() {
     }).await.unwrap();
 
     // Shutdown server
+    server.shutdown().await;
+}
+
+#[test]
+fn test_direct_event_store_edge_cases() {
+    let temp_dir = tempdir().unwrap();
+    let event_store = UmaDb::new(temp_dir.path()).unwrap();
+    dcb_event_store_edge_cases_test(&event_store);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn test_client_server_event_store_edge_cases() {
+    let server = TempServer::start_insecure().await;
+    let http_url = server.url.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let client = UmaDbClient::new(http_url)
+            .batch_size(2) // also exercises multi-batch gRPC streaming!
+            .connect()
+            .expect("connect sync client");
+
+        dcb_event_store_edge_cases_test(&client);
+    })
+        .await
+        .unwrap();
+
     server.shutdown().await;
 }
 
