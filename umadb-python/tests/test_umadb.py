@@ -429,9 +429,9 @@ class TestBasicUsage(unittest.TestCase):
     def test_get_server_info(self) -> None:
         server_info = self.client.get_server_info()
         assert isinstance(server_info, ServerInfo)
-        self.assertTrue(server_info.version, "0.8.1")
+        self.assertTrue(server_info.version, "0.8.2")
         self.assertTrue(server_info.protocol_version, 2)
-        self.assertEqual("ServerInfo(version='0.8.1', protocol_version=2)", repr(server_info))
+        self.assertEqual("ServerInfo(version='0.8.2', protocol_version=2)", repr(server_info))
 
     def test_head_returns_optional_int(self) -> None:
         head = self.client.head()
