@@ -1435,7 +1435,7 @@ impl DcbEventStoreAsync for AsyncUmaDbClient {
         let (start, after) = match self.server_info {
             Some(_) => {(None, after)}
             None => {
-                // For compatibility with servers <v0.8.2.
+                // For compatibility with servers <v0.8.1.
                 let start = after.map(|after| {
                     if !backwards {
                         after.saturating_add(1)

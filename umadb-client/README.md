@@ -20,7 +20,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-umadb-client = "0.8.2"
+umadb-client = "0.8.3"
 ```
 
 Basic example:
