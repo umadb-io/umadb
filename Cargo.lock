@@ -2853,6 +2853,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "parking_lot 0.13.0",
  "prost",
  "rcgen",
  "serial_test",

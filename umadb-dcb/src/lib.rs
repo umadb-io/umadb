@@ -18,7 +18,7 @@ use uuid::Uuid;
 ///
 /// This is important because the Python bindings guard the response behind a
 /// `Mutex` that is held while blocking on the next batch of events. Calling
-/// `stop()` on the response directly would require acquiring that same `Mutex`,
+/// `cancel()` on the response directly would require acquiring that same `Mutex`,
 /// which is impossible while a read/next call is blocked. A `StreamCancelHandle` can be
 /// obtained up front and used from another thread to signal the stream to end.
 #[derive(Clone)]
@@ -107,7 +107,7 @@ pub trait DcbReadResponseSync: Iterator<Item = DcbResult<DcbSequencedEvent>> + S
 
     /// Ends this individual streaming response.
     ///
-    /// After calling `stop()`, the iterator/`next_batch()` will stop yielding new
+    /// After calling `cancel()`, the iterator/`next_batch()` will stop yielding new
     /// events (returning `None`/an empty `Vec`). Unlike the global stop signal,
     /// this only affects this particular response. The default implementation is
     /// a no-op for backends that do not support per-stream stopping.
@@ -138,10 +138,18 @@ pub trait DcbSubscriptionSync: Iterator<Item = DcbResult<DcbSequencedEvent>> + S
     /// Ends this individual streaming subscription.
     ///
     /// After calling `cancel()`, the iterator/`next_batch()` will return
-    /// `Err(DcbError:CancelledByUser)`. Unlike the global cancel signal,
+    /// `Err(DcbError::CancelledByUser)`. Unlike the global cancel signal,
     /// this only affects this particular subscription. The default implementation
     /// is a no-op for backends that do not support per-stream cancel.
-    fn cancel(&mut self);
+    fn cancel(&mut self) {}
+
+    /// Returns a cloneable [`StreamCancelHandle`] that can cancel this response from
+    /// another thread without requiring access to the response itself.
+    ///
+    /// Returns `None` for backends that do not support per-stream stopping.
+    fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        None
+    }
 
     /// Default implementation that falls back to blocking if not overridden.
     fn next_timeout(&mut self, _timeout: Duration) -> Option<DcbResult<DcbSequencedEvent>> {
@@ -226,11 +234,11 @@ pub trait DcbReadResponseAsync: Stream<Item = DcbResult<DcbSequencedEvent>> + Se
 
     /// Ends this individual streaming response.
     ///
-    /// After calling `stop()`, the stream/`next_batch()` will stop yielding new
+    /// After calling `cancel()`, the stream/`next_batch()` will stop yielding new
     /// events. Unlike the global stop signal, this only affects this particular
     /// response. The default implementation is a no-op for backends that do not
     /// support per-stream stopping.
-    fn cancel(&mut self);
+    fn cancel(&mut self) {}
 
     /// Returns a cloneable [`StreamCancelHandle`] that can end this response from
     /// another thread without requiring access to the response itself.
@@ -248,7 +256,7 @@ pub trait DcbSubscriptionAsync: Stream<Item = DcbResult<DcbSequencedEvent>> + Se
     async fn next_batch_timeout(&mut self, timeout: Duration) -> DcbResult<Vec<DcbSequencedEvent>>;
     /// Ends this individual streaming subscription.
     ///
-    /// After calling `stop()`, the stream/`next_batch()` will stop yielding new
+    /// After calling `cancel()`, the stream/`next_batch()` will stop yielding new
     /// events. Unlike the global stop signal, this only affects this particular
     /// subscription. The default implementation is a no-op for backends that do
     /// not support per-stream stopping.

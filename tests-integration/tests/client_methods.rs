@@ -187,7 +187,7 @@ async fn client_async_covers_all_methods() {
     let server_info = client.get_server_info().await.expect("failed to get server info");
     assert_eq!(server_info.version, SERVER_VERSION);
     assert_eq!(server_info.protocol_version, PROTOCOL_VERSION);
-    
+
     // Head on empty store should be None
     let empty_head = client.head().await.expect("head on empty");
     assert!(empty_head.is_none());
@@ -259,5 +259,96 @@ async fn client_async_covers_all_methods() {
     assert!(p4 > p3);
 
     // Cleanup
+    server.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
+async fn sync_subscription_cancel_handle_cancels_promptly_under_mutex_polling() {
+    use parking_lot::Mutex;
+    use std::sync::{Arc, Barrier};
+    use std::time::{Duration, Instant};
+    use umadb_dcb::DcbError;
+
+    let server = TempServer::start_insecure().await;
+    let http_url = server.url.clone();
+
+    tokio::task::spawn_blocking(move || {
+        let client = UmaDbClient::new(http_url)
+            .connect()
+            .expect("connect sync client");
+
+        let sub = client.subscribe(None, None).expect("subscribe");
+        let cancel_handle = sub
+            .cancel_handle()
+            .expect("SyncClientSubscription must expose a StreamCancelHandle");
+
+        // Wrap in Arc<Mutex<...>> just like the Python `Subscription` pyclass
+        let shared_sub = Arc::new(Mutex::new(sub));
+        let reader_sub = shared_sub.clone();
+
+        let barrier = Arc::new(Barrier::new(2));
+        let reader_barrier = barrier.clone();
+
+        // Spawn a reader thread that polls `next_timeout(100ms)` in a tight loop
+        // while holding the Mutex—identical to `Subscription::__next__` in PyO3.
+        let reader_thread = std::thread::spawn(move || {
+            let mut notified = false;
+            loop {
+                let item = reader_sub
+                    .lock()
+                    .next_timeout(Duration::from_millis(100));
+
+                if !notified {
+                    // Signal after the first 100ms poll completes so the main thread
+                    // knows we are actively spinning in the tight re-lock loop.
+                    reader_barrier.wait();
+                    notified = true;
+                }
+
+                match item {
+                    Some(Err(DcbError::Timeout())) => continue,
+                    other => return other,
+                }
+            }
+        });
+
+        // Wait until the reader thread is actively spinning in the poll loop,
+        // then sleep 20ms so it is parked ~20ms deep inside a 100ms `next_timeout` window
+        // while holding `shared_sub.lock()`.
+        barrier.wait();
+        std::thread::sleep(Duration::from_millis(20));
+
+        let start = Instant::now();
+        cancel_handle.cancel();
+        let cancel_elapsed = start.elapsed();
+
+        let result = reader_thread.join().expect("reader thread panicked");
+        let total_elapsed = start.elapsed();
+
+        assert!(
+            matches!(result, Some(Err(DcbError::CancelledByUser()))),
+            "expected CancelledByUser, got {:?}",
+            result
+        );
+
+        // `cancel()` itself is lock-free and should take microseconds (well under 10ms).
+        assert!(
+            cancel_elapsed < Duration::from_millis(10),
+            "cancel_handle.cancel() took too long: {:?}",
+            cancel_elapsed
+        );
+
+        // Because `cancel()` interrupts the `tokio::select!` immediately rather than waiting
+        // for the remaining ~80ms of the 100ms timeout, the reader thread should exit promptly.
+        assert!(
+            total_elapsed < Duration::from_millis(50),
+            "reader thread took too long to wake up and exit after cancel: {:?}",
+            total_elapsed
+        );
+    })
+        .await
+        .unwrap();
+
     server.shutdown().await;
 }

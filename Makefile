@@ -22,8 +22,8 @@ UVX ?= uvx@$(UV_VERSION)
 .PHONY: bench-page-approx-deserialized-bytes
 .PHONY: bench-metadata-containers
 .PHONY: bench-all
-.PHONY: release-dry-run
-.PHONY: release-execute
+.PHONY: release-crates-dry-run
+.PHONY: release-crates-execute
 .PHONY: build-cross-umadb-all
 .PHONY: build-cross-umadb-x86_64-unknown-linux-musl
 .PHONY: build-cross-umadb-aarch64-unknown-linux-musl

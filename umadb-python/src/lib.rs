@@ -309,6 +309,7 @@ impl AppendCondition {
 #[pyclass]
 pub struct ReadResponse {
     inner: Arc<Mutex<Box<dyn umadb_dcb::DcbReadResponseSync + Send + 'static>>>,
+    cancel_handle: Option<umadb_dcb::StreamCancelHandle>,
 }
 
 #[gen_stub_pymethods()]
@@ -396,14 +397,18 @@ impl ReadResponse {
     /// `next_batch()`) will raise a `CancelledByUserError`. Unlike
     /// `cancel_all_stream_responses()`, this only affects this particular
     /// `ReadResponse`.
-    fn cancel(slf: PyRefMut<Self>, py: Python<'_>) {
-        // Delegate to the inner sync response's cancel(), which in turn signals the
-        // async response to cancel. `__next__` polls with a short timeout and only
-        // holds `inner`'s Mutex for that window, so acquiring the lock here does
-        // not block on an in-progress read.
-        let inner = slf.inner.clone();
-        drop(slf);
-        py.detach(move || inner.lock().cancel());
+    fn cancel(&self, py: Python<'_>) {
+        if let Some(handle) = &self.cancel_handle {
+            // Use the lock-free cancel handle if we have it.
+            handle.cancel();
+        } else {
+            // Delegate to the inner sync response's cancel(), which in turn signals the
+            // async response to cancel. `__next__` polls with a short timeout and only
+            // holds `inner`'s Mutex for that window, so acquiring the lock here does
+            // not block on an in-progress read.
+            let inner = self.inner.clone();
+            py.detach(move || inner.lock().cancel());
+        }
     }
 
     fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -413,13 +418,13 @@ impl ReadResponse {
     #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
     #[allow(unused_variables)]
     fn __exit__(
-        slf: PyRefMut<'_, Self>,
+        &self,
         py: Python<'_>,
         exc_type: &Bound<'_, PyAny>,
         exc_val: &Bound<'_, PyAny>,
         exc_tb: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        Self::cancel(slf, py);
+        self.cancel(py);
         Ok(false)
     }
 }
@@ -429,6 +434,7 @@ impl ReadResponse {
 #[pyclass]
 pub struct Subscription {
     inner: Arc<Mutex<Box<dyn umadb_dcb::DcbSubscriptionSync + Send + 'static>>>,
+    cancel_handle: Option<umadb_dcb::StreamCancelHandle>,
 }
 
 #[gen_stub_pymethods()]
@@ -498,14 +504,18 @@ impl Subscription {
     /// `next_batch()`) will raise a CancelledByUserError. Unlike
     /// `cancel_all_stream_responses()`, this only affects this particular
     /// `Subscription`.
-    fn cancel(slf: PyRefMut<Self>, py: Python<'_>) {
-        // Delegate to the inner sync response's cancel(), which in turn signals the
-        // async response to cancel. `__next__` polls with a short timeout and only
-        // holds `inner`'s Mutex for that window, so acquiring the lock here does
-        // not block on an in-progress read.
-        let inner = slf.inner.clone();
-        drop(slf);
-        py.detach(move || inner.lock().cancel());
+    fn cancel(&self, py: Python<'_>) {
+        if let Some(handle) = &self.cancel_handle {
+            // Use the lock-free cancel handle if we have it.
+            handle.cancel();
+        } else {
+            // Delegate to the inner sync response's cancel(), which in turn signals the
+            // async response to cancel. `__next__` polls with a short timeout and only
+            // holds `inner`'s Mutex for that window, so acquiring the lock here does
+            // not block on an in-progress read.
+            let inner = self.inner.clone();
+            py.detach(move || inner.lock().cancel());
+        }
     }
 
     fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -515,13 +525,13 @@ impl Subscription {
     #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
     #[allow(unused_variables)]
     fn __exit__(
-        slf: PyRefMut<'_, Self>,
+        &self,
         py: Python<'_>,
         exc_type: &Bound<'_, PyAny>,
         exc_val: &Bound<'_, PyAny>,
         exc_tb: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        Self::cancel(slf, py);
+        self.cancel(py);
         Ok(false)
     }
 }
@@ -555,6 +565,7 @@ fn to_serving_status(status: umadb_client::ServingStatus) -> ServingStatus {
 #[pyclass]
 pub struct HealthWatch {
     inner: Arc<Mutex<umadb_client::SyncHealthWatch>>,
+    cancel_handle: Option<umadb_dcb::StreamCancelHandle>,
 }
 
 #[gen_stub_pymethods()]
@@ -593,10 +604,18 @@ impl HealthWatch {
     ///
     /// After calling `cancel()`, iterating over this health watch will raise
     /// a CancelledByUserError.
-    fn cancel(slf: PyRefMut<Self>, py: Python<'_>) {
-        let inner = slf.inner.clone();
-        drop(slf);
-        py.detach(move || inner.lock().cancel());
+    fn cancel(&self, py: Python<'_>) {
+        if let Some(handle) = &self.cancel_handle {
+            // Use the lock-free cancel handle if we have it.
+            handle.cancel();
+        } else {
+            // Delegate to the inner sync response's cancel(), which in turn signals the
+            // async response to cancel. `__next__` polls with a short timeout and only
+            // holds `inner`'s Mutex for that window, so acquiring the lock here does
+            // not block on an in-progress read.
+            let inner = self.inner.clone();
+            py.detach(move || inner.lock().cancel());
+        }
     }
 
     fn __enter__<'py>(slf: PyRef<'py, Self>, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
@@ -606,13 +625,13 @@ impl HealthWatch {
     #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
     #[allow(unused_variables)]
     fn __exit__(
-        slf: PyRefMut<'_, Self>,
+        &self,
         py: Python<'_>,
         exc_type: &Bound<'_, PyAny>,
         exc_val: &Bound<'_, PyAny>,
         exc_tb: &Bound<'_, PyAny>,
     ) -> PyResult<bool> {
-        Self::cancel(slf, py);
+        self.cancel(py);
         Ok(false)
     }
 }
@@ -711,8 +730,10 @@ impl Client {
             .detach(move || inner.read(query_inner, backwards, after, limit))
             .map_err(dcb_error_to_py_err)?;
 
+        let cancel_handle = response_iter.cancel_handle();
         Ok(ReadResponse {
             inner: Arc::new(Mutex::new(response_iter)),
+            cancel_handle,
         })
     }
 
@@ -741,8 +762,10 @@ impl Client {
             .detach(move || inner.subscribe(query_inner, after))
             .map_err(dcb_error_to_py_err)?;
 
+        let cancel_handle = response_iter.cancel_handle();
         Ok(Subscription {
             inner: Arc::new(Mutex::new(response_iter)),
+            cancel_handle,
         })
     }
 
@@ -839,8 +862,10 @@ impl Client {
         let watch = py
             .detach(move || inner.watch_health(&service))
             .map_err(dcb_error_to_py_err)?;
+        let cancel_handle = watch.cancel_handle();
         Ok(HealthWatch {
             inner: Arc::new(Mutex::new(watch)),
+            cancel_handle,
         })
     }
 
@@ -861,7 +886,7 @@ impl Client {
     #[pyo3(signature = (exc_type, exc_val, exc_tb, /))]
     #[allow(unused_variables)]
     fn __exit__(
-        &mut self,
+        &self,
         exc_type: &Bound<'_, PyAny>,
         exc_val: &Bound<'_, PyAny>,
         exc_tb: &Bound<'_, PyAny>,

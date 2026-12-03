@@ -1,12 +1,12 @@
-# UmaDB Python Client
+# UmaDB in Python
 
-The Python package `umadb` provides a Rust-powered [UmaDB](https://umadb.io/) server, and a synchronous Python client
-for reading and appending events via the [gRPC API](https://umadb.io/grpc-api.html).
+The Python package `umadb` provides a Rust-powered [UmaDB](https://umadb.io/) server, and a synchronous Rust-powered
+Python client for reading and appending events via the [gRPC API](https://umadb.io/grpc-api.html).
 
 It is adapted into the Python [eventsourcing](https://eventsourcing.readthedocs.io/en/stable/topics/dcb.html)
 library via the [eventsourcing-umadb](https://pypi.org/project/eventsourcing-umadb/) package.
 
-## Installation
+## Package Installation
 
 To install with pip, create and activate a virtual environment:
 
@@ -29,6 +29,8 @@ poetry add umadb
 ## Running the UmaDB Server
 
 This Python package installs a Python script named `umadb` that starts the UmaDB server.
+
+Additionally, fixtures are provided to help with testing that start a temporary server.
 
 ```bash
 umadb
@@ -94,6 +96,61 @@ Option precedence is:
 ```bash
 UMADB_LISTEN=0.0.0.0:50051 UMADB_DB_PATH=./uma.db umadb
 ```
+
+## Testing
+
+The `umadb` package includes helpers for running isolated tests against a temporary UmaDB server. Each helper starts a fresh server on an ephemeral port using a temporary database directory and shuts it down automatically when the test finishes.
+
+### Using `unittest` (or plain Python)
+
+The `umadb.testing` module provides context managers with no `pytest` dependency:
+
+* **`umadb_server_url()`** — starts a temporary server and yields its connection URI.
+* **`umadb_client()`** — starts a temporary server and yields a connected `Client`.
+
+```python
+import unittest
+from umadb import Event
+from umadb.testing import umadb_client
+
+
+class TestUmaDb(unittest.TestCase):
+    def setUp(self) -> None:
+        self.client = self.enterContext(umadb_client())
+
+    def test_append_and_read(self) -> None:
+        event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
+        position = self.client.append([event])
+        events = list(self.client.read())
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].position, position)
+
+```
+
+### Using `pytest`
+
+When `umadb` is installed, its `pytest` plugin is discovered automatically—no imports or configuration required. Two fixtures are available:
+
+* **`umadb_server_url()`** — starts a temporary server and yields its connection URI.
+* **`umadb_client()`** — starts a temporary server and yields a connected `Client`.
+
+```python
+from umadb import Client, Event
+
+
+def test_append_and_read(umadb_client: Client) -> None:
+    event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
+    position = umadb_client.append([event])
+    events = list(umadb_client.read())
+
+    assert len(events) == 1
+    assert events[0].position == position
+
+```
+
+*(To disable the auto-loaded plugin, run `pytest -p no:umadb`.)*
+
 
 ## Connecting to UmaDB
 
@@ -763,61 +820,6 @@ except IntegrityError as e:
 - Event data is binary (`bytes`). Use a consistent serialization (e.g., JSON serialized to UTF-8 bytes, protobuf, msgpack) for your domain.
 - API keys must match the server configuration.
 - For TLS with self-signed certs, pass `ca_path` with your root/CA certificate.
-
-
-## Testing
-
-The `umadb` package includes helpers for running isolated tests against a temporary UmaDB server. Each helper starts a fresh server on an ephemeral port using a temporary database directory and shuts it down automatically when the test finishes.
-
-### Using `pytest`
-
-When `umadb` is installed, its `pytest` plugin is discovered automatically—no imports or configuration required. Two fixtures are available:
-
-* **`umadb_client`** — yields a connected `Client` instance and closes it on teardown.
-* **`umadb_server_url`** — yields the server URI (e.g., `http://127.0.0.1:<port>`) if you want to construct your own `Client`.
-
-```python
-from umadb import Client, Event
-
-
-def test_append_and_read(umadb_client: Client) -> None:
-    event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
-    position = umadb_client.append([event])
-    events = list(umadb_client.read())
-
-    assert len(events) == 1
-    assert events[0].position == position
-
-```
-
-*(To disable the auto-loaded plugin, run `pytest -p no:umadb`.)*
-
-### Using `unittest` (or plain Python)
-
-The `umadb.testing` module provides context managers with no `pytest` dependency:
-
-* **`umadb_client()`** — starts a temporary server and yields a connected `Client`.
-* **`umadb_server_url()`** — starts a temporary server and yields its connection URI.
-
-```python
-import unittest
-from umadb import Event
-from umadb.testing import umadb_client
-
-
-class TestUmaDb(unittest.TestCase):
-    def setUp(self) -> None:
-        self.client = self.enterContext(umadb_client())
-
-    def test_append_and_read(self) -> None:
-        event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
-        position = self.client.append([event])
-        events = list(self.client.read())
-
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].position, position)
-
-```
 
 
 ## License

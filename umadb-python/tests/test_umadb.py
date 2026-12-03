@@ -229,7 +229,7 @@ class TestUmaDbClient(unittest.TestCase):
         finally:
             subscription_thread.join(timeout=1)
             self.assertFalse(subscription_thread.is_alive())
-            self.assertTrue(len(subscription_errors), 1)
+            self.assertEqual(len(subscription_errors), 1)
             self.assertIsInstance(subscription_errors[0], CancelledByUserError)
 
     def test_client_context_manager_auto_cancels_threaded_stream_response(self) -> None:
@@ -406,6 +406,47 @@ class TestUmaDbClient(unittest.TestCase):
 
         self.assertEqual("invalid argument: event too large for page size", str(cm.exception))
 
+    def test_cancel_subscription_from_another_thread_is_fast(self) -> None:
+        subscription = self.client.subscribe(query=Query([QueryItem(tags=[str(uuid4())])]))
+
+        started = threading.Event()
+        subscription_errors: list[BaseException] = []
+
+        def run_projection() -> None:
+            started.set()
+            try:
+                for _ in subscription:
+                    pass
+            except BaseException as exc:
+                subscription_errors.append(exc)
+
+        thread = threading.Thread(target=run_projection)
+        thread.start()
+
+        self.assertTrue(started.wait(timeout=1.0))
+        # Let the projection thread enter `__next__` and hold `inner.lock()` across a few polls
+        time.sleep(0.15)
+
+        t0 = time.monotonic()
+        subscription.cancel()
+        cancel_duration = time.monotonic() - t0
+
+        thread.join(timeout=1.0)
+        total_duration = time.monotonic() - t0
+
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(len(subscription_errors), 1)
+        self.assertIsInstance(subscription_errors[0], CancelledByUserError)
+        self.assertLess(
+            cancel_duration,
+            0.02,
+            f"subscription.cancel() blocked for {cancel_duration:.3f}s",
+        )
+        self.assertLess(
+            total_duration,
+            0.05,
+            f"Projection thread took {total_duration:.3f}s to exit after cancel()",
+        )
 
 class TestBasicUsage(unittest.TestCase):
     """Tests mirroring ``umadb-python/examples/basic_usage.py``.
@@ -429,8 +470,8 @@ class TestBasicUsage(unittest.TestCase):
     def test_get_server_info(self) -> None:
         server_info = self.client.get_server_info()
         assert isinstance(server_info, ServerInfo)
-        self.assertTrue(server_info.version, "0.8.2")
-        self.assertTrue(server_info.protocol_version, 2)
+        self.assertEqual(server_info.version, "0.8.2")
+        self.assertEqual(server_info.protocol_version, 2)
         self.assertEqual("ServerInfo(version='0.8.2', protocol_version=2)", repr(server_info))
 
     def test_head_returns_optional_int(self) -> None:

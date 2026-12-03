@@ -519,6 +519,7 @@ pub trait AsyncStreamBackend: Send + Unpin {
         timeout: Duration,
     ) -> BoxFuture<'_, DcbResult<Vec<DcbSequencedEvent>>>;
     fn cancel(&mut self);
+    fn cancel_handle(&self) -> Option<StreamCancelHandle>;
     fn check_shutdown_status(&self) -> ShutdownStatus;
 }
 
@@ -536,7 +537,9 @@ impl AsyncStreamBackend for dyn DcbReadResponseAsync + Send + 'static {
     fn cancel(&mut self) {
         self.cancel();
     }
-
+    fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        DcbReadResponseAsync::cancel_handle(self)
+    }
     fn check_shutdown_status(&self) -> ShutdownStatus {
         self.check_shutdown_status()
     }
@@ -555,6 +558,9 @@ impl AsyncStreamBackend for dyn DcbSubscriptionAsync + Send + 'static {
     }
     fn cancel(&mut self) {
         self.cancel();
+    }
+    fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        DcbSubscriptionAsync::cancel_handle(self)
     }
     fn check_shutdown_status(&self) -> ShutdownStatus {
         self.check_shutdown_status()
@@ -745,6 +751,10 @@ impl DcbReadResponseSync for SyncClientReadResponse {
         self.engine.async_resp.cancel();
     }
 
+    fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        self.engine.async_resp.cancel_handle()
+    }
+
     fn next_timeout(&mut self, timeout: Duration) -> Option<DcbResult<DcbSequencedEvent>> {
         <Self as IteratorWithTimeout>::next_timeout(self, timeout)
     }
@@ -789,6 +799,10 @@ impl DcbSubscriptionSync for SyncClientSubscription {
 
     fn cancel(&mut self) {
         self.engine.async_resp.cancel();
+    }
+
+    fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        self.engine.async_resp.cancel_handle()
     }
 
     fn next_timeout(&mut self, timeout: Duration) -> Option<DcbResult<DcbSequencedEvent>> {
@@ -1111,6 +1125,10 @@ impl SyncHealthWatch {
 
     pub fn cancel(&mut self) {
         self.async_watch.cancel();
+    }
+
+    pub fn cancel_handle(&self) -> Option<StreamCancelHandle> {
+        self.async_watch.cancel_handle()
     }
 }
 
