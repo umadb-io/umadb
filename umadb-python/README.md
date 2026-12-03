@@ -110,21 +110,31 @@ The `umadb.testing` module provides context managers with no `pytest` dependency
 
 ```python
 import unittest
-from umadb import Event
-from umadb.testing import umadb_client
+from umadb import Client, Event
+from umadb.testing import umadb_client, umadb_server_url
 
 
 class TestUmaDb(unittest.TestCase):
-    def setUp(self) -> None:
-        self.client = self.enterContext(umadb_client())
+    def test_with_client(self) -> None:
+        with umadb_client() as client:
+            event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
+            position = client.append([event])
+            events = list(client.read())
+    
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].position, position)
 
-    def test_append_and_read(self) -> None:
-        event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
-        position = self.client.append([event])
-        events = list(self.client.read())
-
-        self.assertEqual(len(events), 1)
-        self.assertEqual(events[0].position, position)
+    def test_with_server_url(self) -> None:
+        with (
+            umadb_server_url() as url,
+            Client(url) as client,
+        ):
+            event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
+            position = client.append([event])
+            events = list(client.read())
+    
+            self.assertEqual(len(events), 1)
+            self.assertEqual(events[0].position, position)
 
 ```
 
@@ -139,13 +149,22 @@ When `umadb` is installed, its `pytest` plugin is discovered automatically—no 
 from umadb import Client, Event
 
 
-def test_append_and_read(umadb_client: Client) -> None:
+def test_with_client(umadb_client: Client) -> None:
     event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
     position = umadb_client.append([event])
     events = list(umadb_client.read())
 
     assert len(events) == 1
     assert events[0].position == position
+
+def test_with_server_url(umadb_server_url: str) -> None:
+    with Client(umadb_server_url) as client:
+        event = Event(event_type="UserCreated", data=b"user data", tags=["user:123"])
+        position = client.append([event])
+        events = list(client.read())
+    
+        assert len(events) == 1
+        assert events[0].position == position
 
 ```
 
