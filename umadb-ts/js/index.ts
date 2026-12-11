@@ -37,15 +37,19 @@ export type {
 
 export type PositionInput = bigint | number;
 
-function toBigInt(val: PositionInput | undefined): bigint | undefined {
-    if (val === undefined) return undefined;
-    if (typeof val === 'bigint') return val;
-    if (!Number.isInteger(val) || val < 0) {
-        throw new TypeError(`Position must be a non-negative integer, got ${val}`);
+function toBigInt(val: PositionInput | null | undefined): bigint | undefined {
+    if (val === undefined || val === null) return undefined;
+    if (typeof val === 'bigint') {
+        if (val < 0n) {
+            throw new TypeError(`Position must be a non-negative integer, got ${val}`);
+        }
+        return val;
+    }
+    if (!Number.isSafeInteger(val) || val < 0) {
+        throw new TypeError(`Position must be a non-negative safe integer, got ${val}`);
     }
     return BigInt(val);
 }
-
 export interface EventInput {
     eventType: string;
     data: Uint8Array | Buffer;
@@ -73,7 +77,7 @@ export interface SequencedEvent {
 
 export interface AppendCondition {
     failIfEventsMatch: JsQuery;
-    after?: PositionInput;
+    after?: PositionInput | null;
 }
 
 export interface TrackingInfoInput {
@@ -83,7 +87,7 @@ export interface TrackingInfoInput {
 
 export interface ReadOptions {
     query?: JsQuery;
-    after?: PositionInput;
+    after?: PositionInput | null;
     backwards?: boolean;
     limit?: number;
 }
@@ -95,7 +99,7 @@ export interface ReadWithHeadResult {
 
 export interface SubscribeOptions {
     query?: JsQuery;
-    after?: PositionInput;
+    after?: PositionInput | null;
 }
 
 function mapTrackingInfo(raw: JsTrackingInfo | null | undefined): TrackingInfoOutput | undefined {

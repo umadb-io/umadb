@@ -146,7 +146,7 @@ import { Client } from 'umadb';
 const client = await Client.connect('http://localhost:50051');
 
 // Secure with TLS (system CAs)
-const tlsClient = await Client.connect('[https://example.com:50051](https://example.com:50051)');
+const tlsClient = await Client.connect('https://example.com:50051');
 
 // Secure with TLS using self-signed CA
 const selfSignedClient = await Client.connect('https://localhost:50051', {
@@ -154,7 +154,7 @@ const selfSignedClient = await Client.connect('https://localhost:50051', {
 });
 
 // TLS + API key + batch size hint
-const authedClient = await Client.connect('[https://example.com:50051](https://example.com:50051)', {
+const authedClient = await Client.connect('https://example.com:50051', {
     caPath: 'server.pem',
     apiKey: 'umadb:example-api-key-4f7c2b1d9e5f4a038c1a',
     batchSize: 1000,
@@ -221,7 +221,7 @@ const ev = {
 };
 
 // Append with an optimistic condition: fail if conflicting events exist after lastKnown
-const condition = { failIfEventsMatch: cb, after: lastKnown ?? undefined };
+const condition = { failIfEventsMatch: cb, after: lastKnown };
 const position1 = await client.append([ev], { condition });
 console.log('Appended at:', position1);
 
@@ -504,7 +504,7 @@ const event = {
   uuid: randomUUID(),
 };
 
-const condition = { failIfEventsMatch: cb, after: lastKnown ?? undefined };
+const condition = { failIfEventsMatch: cb, after: lastKnown };
 const pos1 = await client.append([event], { condition, trackingInfo });
 
 // Idempotent retry returns identical position

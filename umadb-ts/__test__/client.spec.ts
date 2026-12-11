@@ -40,7 +40,7 @@ describe('umadb TypeScript client + embedded server', () => {
                 {
                     condition: {
                         failIfEventsMatch: boundary,
-                        after: lastKnown ?? undefined,
+                        after: lastKnown,
                     },
                 },
             );
@@ -60,7 +60,7 @@ describe('umadb TypeScript client + embedded server', () => {
                 {
                     condition: {
                         failIfEventsMatch: boundary,
-                        after: lastKnown ?? undefined,
+                        after: lastKnown,
                     },
                 },
             );
@@ -80,7 +80,7 @@ describe('umadb TypeScript client + embedded server', () => {
                     {
                         condition: {
                             failIfEventsMatch: boundary,
-                            after: lastKnown ?? undefined,
+                            after: lastKnown,
                         },
                     },
                 ),
