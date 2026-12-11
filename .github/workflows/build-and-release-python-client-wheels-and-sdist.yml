@@ -115,6 +115,107 @@ jobs:
           name: wheels-linux-${{ matrix.python-version }}-${{ matrix.target }}
           path: dist
 
+  musllinux:
+    runs-on: ubuntu-latest
+    env:
+      PYO3_USE_ABI3_FORWARD_COMPATIBILITY: 1
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11"]
+        target:
+          - x86_64-unknown-linux-musl
+          - aarch64-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          version: '33.1'
+
+      # Needed to test the aarch64 wheel in Docker
+      - name: Setup QEMU
+        if: matrix.target == 'aarch64-unknown-linux-musl'
+        uses: docker/setup-qemu-action@v3
+
+      - name: Install Zig Toolchain
+        run: |
+          pip install ziglang cargo-zigbuild
+          ln -s $(dirname $(which python-zig))/python-zig $(dirname $(which python-zig))/zig
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        env:
+          # Note: -C target-feature=-crt-static is required for musl cdylib Python extensions
+          RUSTFLAGS: >-
+            -C target-feature=-crt-static
+            ${{ matrix.target == 'x86_64-unknown-linux-musl' && '-C target-cpu=x86-64-v2' || '' }}
+        with:
+          target: ${{ matrix.target }}
+          args: --release --out dist --manifest-path umadb-python/Cargo.toml -i python${{ matrix.python-version }} --zig --compatibility musllinux_1_2
+          container: off
+
+      - name: Test built wheel
+        uses: addnab/docker-run-action@v3
+        with:
+          image: quay.io/pypa/musllinux_1_2_${{ matrix.target == 'aarch64-unknown-linux-musl' && 'aarch64' || 'x86_64' }}
+          options: |
+            -v ${{ github.workspace }}/dist:/dist
+            --platform ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'linux/arm64' || 'linux/amd64' }}
+          run: |
+            /opt/python/cp311-cp311/bin/pip install /dist/*.whl
+            /opt/python/cp311-cp311/bin/umadb &
+            sleep 1
+            /opt/python/cp311-cp311/bin/python - << 'END'
+            from umadb import Client, Event
+            
+            client = Client("http://127.0.0.1:50051")
+            
+            event = Event(
+                event_type="UserCreated",
+                data=b"user data",
+                tags=["user", "creation"],
+            )
+            position = client.append([event])
+            print(f"Event appended at position: {position}")
+            
+            events = client.read()
+            for seq_event in events:
+                print(f"Position {seq_event.position}: {seq_event.event.event_type}")
+            END
+
+      - name: Test built wheel fixtures
+        uses: addnab/docker-run-action@v3
+        with:
+          image: quay.io/pypa/musllinux_1_2_${{ matrix.target == 'aarch64-unknown-linux-musl' && 'aarch64' || 'x86_64' }}
+          options: |
+            -v ${{ github.workspace }}/dist:/dist
+            -v ${{ github.workspace }}/umadb-python/examples:/examples:ro
+            --platform ${{ matrix.target == 'aarch64-unknown-linux-musl' && 'linux/arm64' || 'linux/amd64' }}
+          run: |
+            /opt/python/cp311-cp311/bin/python -m venv /tmp/venv-fixtures
+            source /tmp/venv-fixtures/bin/activate
+            
+            pip install pytest
+            pip install /dist/*.whl
+            
+            which umadb
+            umadb --version
+            python -m umadb --version
+            pytest /examples/pytest_fixtures.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: wheels-musllinux-${{ matrix.python-version }}-${{ matrix.target }}
+          path: dist
+
   windows:
     runs-on: ${{ matrix.platform.runner }}
     env:
@@ -318,8 +419,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: pypi
 
-#    needs: [linux, musllinux, windows, macos, sdist]
-    needs: [linux, windows, macos, sdist]
+    needs: [linux, musllinux, windows, macos, sdist]
     permissions:
       # Use to sign the release artifacts
       id-token: write
