@@ -52,11 +52,11 @@ jobs:
             test: false
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
-            build: npx napi build --platform --release --target x86_64-unknown-linux-musl --use-napi-cross --esm --js native.js --dts native.d.ts -o ./js
+            build: npx napi build --platform --release --target x86_64-unknown-linux-musl --cross-compile --esm --js native.js --dts native.d.ts -o ./js
             test: false
           - host: ubuntu-latest
             target: aarch64-unknown-linux-musl
-            build: npx napi build --platform --release --target aarch64-unknown-linux-musl --use-napi-cross --esm --js native.js --dts native.d.ts -o ./js
+            build: npx napi build --platform --release --target aarch64-unknown-linux-musl --cross-compile --esm --js native.js --dts native.d.ts -o ./js
             test: false
           - host: windows-latest
             target: x86_64-pc-windows-msvc
@@ -78,8 +78,24 @@ jobs:
         with:
           targets: ${{ matrix.settings.target }}
 
+      - name: Setup Zig (for musl cross-compile)
+        if: contains(matrix.settings.target, 'musl')
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Install cargo-zigbuild (for musl cross-compile)
+        if: contains(matrix.settings.target, 'musl')
+        uses: taiki-e/install-action@cargo-zigbuild
+
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+
+      - name: Install Protoc
+        uses: arduino/setup-protoc@v3
+        with:
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          version: '33.1'
 
       - name: Install dependencies
         working-directory: umadb-ts
