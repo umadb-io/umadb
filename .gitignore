@@ -29,6 +29,13 @@ __pycache__/
 .coverage
 htmlcov/
 
+# npm generated artifacts
+/umadb-ts/node_modules/
+/umadb-ts/dist/
+/umadb-ts/js/*.node
+/umadb-ts/js/native.js
+/umadb-ts/js/native.d.ts
+
 # Claude Code local overrides and transient state
 .claude/*.local.json
 .claude/cache/

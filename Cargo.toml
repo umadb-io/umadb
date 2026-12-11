@@ -6,6 +6,7 @@ members = [
   "umadb-server",
   "umadb-client",
   "umadb-python",
+  "umadb-ts",
   "umadb",
   "umadb-tools",
 
@@ -17,6 +18,7 @@ resolver = "2"
 
 exclude = [
   "umadb-python",
+  "umadb-ts",
   "tests-integration",
   "umadb-benches",
 ]

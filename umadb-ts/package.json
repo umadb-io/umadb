@@ -1,0 +1,59 @@
+{
+  "name": "umadb",
+  "version": "0.8.3",
+  "type": "module",
+  "description": "TypeScript/Node.js client and embedded server for UmaDB Dynamic Consistency Boundaries event store",
+  "license": "MIT OR Apache-2.0",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "umadb": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "napi": {
+    "binaryName": "umadb",
+    "packageName": "@umadb/umadb",
+    "targets": [
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl",
+      "x86_64-pc-windows-msvc"
+    ]
+  },
+  "scripts": {
+    "build:rust": "napi build --platform --release --esm --js native.js --dts native.d.ts -o ./js",
+    "build:rust:debug": "napi build --platform --esm --js native.js --dts native.d.ts -o ./js",
+    "build:ts": "tsc -p tsconfig.json",
+    "build:copy-native": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist',{recursive:true}); for (const f of fs.readdirSync('js')) if (f.startsWith('native.') || f.endsWith('.node')) fs.copyFileSync('js/'+f, 'dist/'+f); })\"",
+    "build": "npm run build:rust && npm run build:ts && npm run build:copy-native",
+    "build:debug": "npm run build:rust:debug && npm run build:ts && npm run build:copy-native",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.11.1",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

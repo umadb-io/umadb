@@ -1,0 +1,22 @@
+[package]
+name = "umadb-ts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+clap = { version = "4", features = ["derive", "env"] }
+futures = "0.3"
+napi = { version = "3.17", features = ["napi8", "tokio_rt", "async"] }
+napi-derive = "3.8"
+tokio = { version = "1", features = ["full", "signal"] }
+uuid = { version = "1", features = ["v4"] }
+umadb-dcb = { path = "../umadb-dcb" }
+umadb-client = { path = "../umadb-client" }
+umadb-server = { path = "../umadb-server" }
+
+[build-dependencies]
+napi-build = "2.6"

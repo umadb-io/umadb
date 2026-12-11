@@ -57,6 +57,9 @@ UVX ?= uvx@$(UV_VERSION)
 .PHONY: maturin-python-build-release
 .PHONY: self-signed-cert
 .PHONY: build-local-docker-arm64
+.PHONY: approve-umadb-ts-esbuild
+.PHONY: build-and-test-umadb-ts
+.PHONY: serve-umadb-ts
 
 clean:
 	cargo clean
@@ -527,3 +530,17 @@ build-local-docker-arm64:
 	cp target/aarch64-unknown-linux-gnu/release/umadb binaries/linux/arm64/
 	docker build --build-arg TARGETPLATFORM=linux/arm64 -t umadb:local .
 	rm -r binaries/linux/arm64
+
+approve-umadb-ts-esbuild:
+	cd umadb-ts && npm install-scripts approve esbuild
+
+build-and-test-umadb-ts:
+	cd umadb-ts && \
+	npm install && \
+	npm run build:debug && \
+	npm test
+
+serve-umadb-ts:
+#	npx umadb --help
+	cd umadb-ts && \
+    npx umadb --listen 127.0.0.1:50051 --db-path /tmp/test-uma.db
