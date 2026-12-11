@@ -11,7 +11,7 @@ keywords = ["event-store", "grpc", "protobuf"]
 categories = ["database", "network-programming"]
 
 [dependencies]
-umadb-dcb = { path = "../umadb-dcb", version = "0.8.5" }
+umadb-dcb = { path = "../umadb-dcb", version = "0.8.6" }
 tonic-prost = { workspace = true }
 tonic = { workspace = true }
 prost = { workspace = true }
