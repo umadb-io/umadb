@@ -42,7 +42,8 @@
     "build:copy-native": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist',{recursive:true}); for (const f of fs.readdirSync('js')) if (f.startsWith('native.') || f.endsWith('.node')) fs.copyFileSync('js/'+f, 'dist/'+f); fs.chmodSync('dist/cli.js', 0o755); })\"",
     "build": "npm run build:rust && npm run build:ts && npm run build:copy-native",
     "build:debug": "npm run build:rust:debug && npm run build:ts && npm run build:copy-native",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:publish": "npm run build:ts && node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist',{recursive:true}); for (const f of fs.readdirSync('js')) if (f.startsWith('native.')) fs.copyFileSync('js/'+f, 'dist/'+f); fs.chmodSync('dist/cli.js', 0o755); })\""
   },
   "devDependencies": {
     "@napi-rs/cli": "^3.11.1",
