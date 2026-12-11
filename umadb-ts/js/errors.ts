@@ -33,6 +33,20 @@ export class CancelledByUserError extends UmaDbError {
     }
 }
 
+export class CancelledByServerError extends UmaDbError {
+    constructor(message: string) {
+        super(message);
+        this.name = 'CancelledByServerError';
+    }
+}
+
+export class TimeoutError extends UmaDbError {
+    constructor(message: string) {
+        super(message);
+        this.name = 'TimeoutError';
+    }
+}
+
 const PREFIX_RE = /^\[([A-Z_]+)\]\s*(.*)$/s;
 
 export function rethrowTypedError(err: unknown): never {
@@ -49,6 +63,10 @@ export function rethrowTypedError(err: unknown): never {
                     throw new AuthenticationError(cleanMsg);
                 case 'CANCELLED_BY_USER':
                     throw new CancelledByUserError(cleanMsg);
+                case 'CANCELLED_BY_SERVER':
+                    throw new CancelledByServerError(cleanMsg);
+                case 'TIMEOUT_ERROR':
+                    throw new TimeoutError(cleanMsg);
                 case 'INVALID_ARGUMENT':
                     throw new TypeError(cleanMsg);
                 default:

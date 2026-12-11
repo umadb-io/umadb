@@ -8,6 +8,8 @@ pub fn map_dcb_error(err: DcbError) -> napi::Error {
         DcbError::AuthenticationError(_) => "AUTHENTICATION_ERROR",
         DcbError::InvalidArgument(_) => "INVALID_ARGUMENT",
         DcbError::CancelledByUser() => "CANCELLED_BY_USER",
+        DcbError::CancelledByServer(_) => "CANCELLED_BY_SERVER",
+        DcbError::Timeout() => "TIMEOUT_ERROR",
         _ => "DCB_ERROR",
     };
     napi::Error::new(Status::GenericFailure, format!("[{tag}] {err}"))

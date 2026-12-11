@@ -4,12 +4,17 @@ use futures::StreamExt;
 use napi::bindgen_prelude::*;
 use napi_derive::napi;
 use std::sync::Mutex as StdMutex;
+use std::time::Duration;
 use tokio::sync::Mutex as AsyncMutex;
 use umadb_client::{AsyncHealthWatch, AsyncUmaDbClient, ServingStatus, UmaDbClient};
 use umadb_dcb::{
     DcbAppendCondition, DcbEvent, DcbEventStoreAsync, DcbQuery, DcbReadResponseAsync,
     DcbSubscriptionAsync, StreamCancelHandle, TrackingInfo,
 };
+
+fn timeout_ms_to_duration(timeout_ms: u32) -> Duration {
+    Duration::from_millis(timeout_ms as u64)
+}
 
 #[napi]
 pub struct NativeReadStream {
@@ -30,6 +35,29 @@ impl NativeReadStream {
             Some(Err(e)) => Err(map_dcb_error(e)),
             None => Ok(None),
         }
+    }
+
+    #[napi]
+    pub async fn next_batch(&self) -> Result<Vec<JsSequencedEvent>> {
+        let mut guard = self.inner.lock().await;
+        let Some(stream) = guard.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let batch = stream.next_batch().await.map_err(map_dcb_error)?;
+        Ok(batch.into_iter().map(JsSequencedEvent::from).collect())
+    }
+
+    #[napi]
+    pub async fn next_batch_timeout(&self, timeout_ms: u32) -> Result<Vec<JsSequencedEvent>> {
+        let mut guard = self.inner.lock().await;
+        let Some(stream) = guard.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let batch = stream
+            .next_batch_timeout(timeout_ms_to_duration(timeout_ms))
+            .await
+            .map_err(map_dcb_error)?;
+        Ok(batch.into_iter().map(JsSequencedEvent::from).collect())
     }
 
     #[napi]
@@ -74,6 +102,29 @@ impl NativeSubscription {
     }
 
     #[napi]
+    pub async fn next_batch(&self) -> Result<Vec<JsSequencedEvent>> {
+        let mut guard = self.inner.lock().await;
+        let Some(stream) = guard.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let batch = stream.next_batch().await.map_err(map_dcb_error)?;
+        Ok(batch.into_iter().map(JsSequencedEvent::from).collect())
+    }
+
+    #[napi]
+    pub async fn next_batch_timeout(&self, timeout_ms: u32) -> Result<Vec<JsSequencedEvent>> {
+        let mut guard = self.inner.lock().await;
+        let Some(stream) = guard.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let batch = stream
+            .next_batch_timeout(timeout_ms_to_duration(timeout_ms))
+            .await
+            .map_err(map_dcb_error)?;
+        Ok(batch.into_iter().map(JsSequencedEvent::from).collect())
+    }
+
+    #[napi]
     pub fn cancel(&self) {
         if let Ok(mut guard) = self.cancel_handle.lock() {
             if let Some(handle) = guard.take() {
@@ -105,6 +156,19 @@ impl NativeHealthWatch {
     }
 
     #[napi]
+    pub async fn next_timeout(&self, timeout_ms: u32) -> Result<Option<JsServingStatus>> {
+        let mut guard = self.inner.lock().await;
+        let Some(watch) = guard.as_mut() else {
+            return Ok(None);
+        };
+        match watch.next_timeout(timeout_ms_to_duration(timeout_ms)).await {
+            Ok(Some(status)) => Ok(Some(map_serving_status(status))),
+            Ok(None) => Ok(None),
+            Err(e) => Err(map_dcb_error(e)),
+        }
+    }
+
+    #[napi]
     pub fn cancel(&self) {
         if let Ok(mut guard) = self.cancel_handle.lock() {
             if let Some(handle) = guard.take() {
@@ -121,6 +185,12 @@ fn map_serving_status(status: ServingStatus) -> JsServingStatus {
         ServingStatus::ServiceUnknown => JsServingStatus::ServiceUnknown,
         _ => JsServingStatus::Unknown,
     }
+}
+
+#[napi(object)]
+pub struct JsReadWithHeadResult {
+    pub events: Vec<JsSequencedEvent>,
+    pub head: Option<BigInt>,
 }
 
 #[napi]
@@ -150,6 +220,20 @@ impl NativeClient {
 
         let inner = builder.connect_async().await.map_err(map_dcb_error)?;
         Ok(Self { inner })
+    }
+
+    #[napi]
+    pub async fn url(&self) -> String {
+        self.inner.url().await
+    }
+
+    #[napi]
+    pub async fn get_server_info(&self) -> Result<JsServerInfo> {
+        let info = self.inner.get_server_info().await.map_err(map_dcb_error)?;
+        Ok(JsServerInfo {
+            version: info.version,
+            protocol_version: info.protocol_version,
+        })
     }
 
     #[napi]
@@ -208,6 +292,35 @@ impl NativeClient {
         Ok(NativeReadStream {
             inner: AsyncMutex::new(Some(resp)),
             cancel_handle: StdMutex::new(handle),
+        })
+    }
+
+    #[napi]
+    pub async fn read_with_head(
+        &self,
+        options: Option<JsReadOptions>,
+    ) -> Result<JsReadWithHeadResult> {
+        let (query, backwards, after, limit) = match options {
+            Some(opts) => {
+                let q = opts.query.map(DcbQuery::from);
+                let after = opts
+                    .after
+                    .map(|a| bigint_to_u64(a, "after"))
+                    .transpose()?;
+                (q, opts.backwards.unwrap_or(false), after, opts.limit)
+            }
+            None => (None, false, None, None),
+        };
+
+        let (events, head) = self
+            .inner
+            .read_with_head(query, after, backwards, limit)
+            .await
+            .map_err(map_dcb_error)?;
+
+        Ok(JsReadWithHeadResult {
+            events: events.into_iter().map(JsSequencedEvent::from).collect(),
+            head: head.map(BigInt::from),
         })
     }
 

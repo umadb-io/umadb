@@ -30,6 +30,12 @@ fn validate_len(value: &str, field_name: &str) -> Result<()> {
 }
 
 #[napi(object)]
+pub struct JsServerInfo {
+    pub version: String,
+    pub protocol_version: u32,
+}
+
+#[napi(object)]
 pub struct JsClientOptions {
     pub ca_path: Option<String>,
     pub tls_domain: Option<String>,
@@ -82,9 +88,36 @@ impl TryFrom<JsEvent> for DcbEvent {
 }
 
 #[napi(object)]
+pub struct JsTrackingInfo {
+    pub source: String,
+    pub position: BigInt,
+}
+
+impl TryFrom<JsTrackingInfo> for TrackingInfo {
+    type Error = napi::Error;
+
+    fn try_from(js: JsTrackingInfo) -> Result<Self> {
+        Ok(TrackingInfo {
+            source: js.source,
+            position: bigint_to_u64(js.position, "trackingInfo.position")?,
+        })
+    }
+}
+
+impl From<TrackingInfo> for JsTrackingInfo {
+    fn from(info: TrackingInfo) -> Self {
+        JsTrackingInfo {
+            source: info.source,
+            position: BigInt::from(info.position),
+        }
+    }
+}
+
+#[napi(object)]
 pub struct JsSequencedEvent {
     pub position: BigInt,
     pub event: JsEvent,
+    pub tracking_info: Option<JsTrackingInfo>,
 }
 
 impl From<DcbSequencedEvent> for JsSequencedEvent {
@@ -101,6 +134,7 @@ impl From<DcbSequencedEvent> for JsSequencedEvent {
                 uuid: ev.uuid.map(|u| u.to_string()),
                 metadata: Some(metadata_map),
             },
+            tracking_info: seq.tracking_info.map(JsTrackingInfo::from),
         }
     }
 }
@@ -149,23 +183,6 @@ impl TryFrom<JsAppendCondition> for DcbAppendCondition {
             cond = cond.after(Some(bigint_to_u64(after, "condition.after")?));
         }
         Ok(cond)
-    }
-}
-
-#[napi(object)]
-pub struct JsTrackingInfo {
-    pub source: String,
-    pub position: BigInt,
-}
-
-impl TryFrom<JsTrackingInfo> for TrackingInfo {
-    type Error = napi::Error;
-
-    fn try_from(js: JsTrackingInfo) -> Result<Self> {
-        Ok(TrackingInfo {
-            source: js.source,
-            position: bigint_to_u64(js.position, "trackingInfo.position")?,
-        })
     }
 }
 

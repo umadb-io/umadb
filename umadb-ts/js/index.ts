@@ -10,7 +10,9 @@ import {
     type JsQueryItem,
     type JsSequencedEvent,
     type JsServerConfig,
+    type JsServerInfo,
     type JsServingStatus,
+    type JsTrackingInfo,
 } from './native.js';
 import { rethrowTypedError } from './errors.js';
 
@@ -30,6 +32,7 @@ export type {
     JsQuery as Query,
     JsQueryItem as QueryItem,
     JsServerConfig as ServerConfig,
+    JsServerInfo as ServerInfo,
 };
 
 export type PositionInput = bigint | number;
@@ -51,6 +54,11 @@ export interface EventInput {
     metadata?: Record<string, string>;
 }
 
+export interface TrackingInfoOutput {
+    source: string;
+    position: bigint;
+}
+
 export interface SequencedEvent {
     position: bigint;
     event: {
@@ -60,6 +68,7 @@ export interface SequencedEvent {
         uuid?: string;
         metadata: Record<string, string>;
     };
+    trackingInfo?: TrackingInfoOutput;
 }
 
 export interface AppendCondition {
@@ -67,7 +76,7 @@ export interface AppendCondition {
     after?: PositionInput;
 }
 
-export interface TrackingInfo {
+export interface TrackingInfoInput {
     source: string;
     position: PositionInput;
 }
@@ -79,9 +88,22 @@ export interface ReadOptions {
     limit?: number;
 }
 
+export interface ReadWithHeadResult {
+    events: SequencedEvent[];
+    head: bigint | null;
+}
+
 export interface SubscribeOptions {
     query?: JsQuery;
     after?: PositionInput;
+}
+
+function mapTrackingInfo(raw: JsTrackingInfo | null | undefined): TrackingInfoOutput | undefined {
+    if (!raw) return undefined;
+    return {
+        source: raw.source,
+        position: raw.position,
+    };
 }
 
 function mapSequencedEvent(raw: JsSequencedEvent): SequencedEvent {
@@ -94,11 +116,30 @@ function mapSequencedEvent(raw: JsSequencedEvent): SequencedEvent {
             uuid: raw.event.uuid,
             metadata: raw.event.metadata ?? {},
         },
+        trackingInfo: mapTrackingInfo(raw.trackingInfo),
     };
 }
 
 export class ReadResponse implements AsyncIterable<SequencedEvent>, AsyncDisposable {
     constructor(private readonly native: NativeReadStream) {}
+
+    async nextBatch(): Promise<SequencedEvent[]> {
+        try {
+            const batch = await this.native.nextBatch();
+            return batch.map(mapSequencedEvent);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
+    async nextBatchTimeout(timeoutMs: number): Promise<SequencedEvent[]> {
+        try {
+            const batch = await this.native.nextBatchTimeout(timeoutMs);
+            return batch.map(mapSequencedEvent);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
 
     async head(): Promise<bigint | null> {
         try {
@@ -123,13 +164,13 @@ export class ReadResponse implements AsyncIterable<SequencedEvent>, AsyncDisposa
     async *[Symbol.asyncIterator](): AsyncGenerator<SequencedEvent, void, undefined> {
         try {
             while (true) {
-        const next = await this.native.next().catch(rethrowTypedError);
-        if (next === null) break;
-        yield mapSequencedEvent(next);
-    }
-    } finally {
-        this.native.cancel();
-    }
+                const next = await this.native.next().catch(rethrowTypedError);
+                if (next === null) break;
+                yield mapSequencedEvent(next);
+            }
+        } finally {
+            this.native.cancel();
+        }
     }
 
     async [Symbol.asyncDispose](): Promise<void> {
@@ -140,6 +181,24 @@ export class ReadResponse implements AsyncIterable<SequencedEvent>, AsyncDisposa
 export class Subscription implements AsyncIterable<SequencedEvent>, AsyncDisposable {
     constructor(private readonly native: NativeSubscription) {}
 
+    async nextBatch(): Promise<SequencedEvent[]> {
+        try {
+            const batch = await this.native.nextBatch();
+            return batch.map(mapSequencedEvent);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
+    async nextBatchTimeout(timeoutMs: number): Promise<SequencedEvent[]> {
+        try {
+            const batch = await this.native.nextBatchTimeout(timeoutMs);
+            return batch.map(mapSequencedEvent);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
     cancel(): void {
         this.native.cancel();
     }
@@ -149,7 +208,7 @@ export class Subscription implements AsyncIterable<SequencedEvent>, AsyncDisposa
             while (true) {
                 const next = await this.native.next().catch(rethrowTypedError);
                 if (next === null) break;
-                    yield mapSequencedEvent(next);
+                yield mapSequencedEvent(next);
             }
         } finally {
             this.native.cancel();
@@ -164,6 +223,14 @@ export class Subscription implements AsyncIterable<SequencedEvent>, AsyncDisposa
 export class HealthWatch implements AsyncIterable<JsServingStatus>, AsyncDisposable {
     constructor(private readonly native: NativeHealthWatch) {}
 
+    async nextTimeout(timeoutMs: number): Promise<JsServingStatus | null> {
+        try {
+            return await this.native.nextTimeout(timeoutMs);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
     cancel(): void {
         this.native.cancel();
     }
@@ -173,7 +240,7 @@ export class HealthWatch implements AsyncIterable<JsServingStatus>, AsyncDisposa
             while (true) {
                 const next = await this.native.next().catch(rethrowTypedError);
                 if (next === null) break;
-                    yield next;
+                yield next;
             }
         } finally {
             this.native.cancel();
@@ -197,40 +264,56 @@ export class Client {
         }
     }
 
+    async url(): Promise<string> {
+        return await this.native.url();
+    }
+
+    async getServerInfo(): Promise<JsServerInfo> {
+        try {
+            return await this.native.getServerInfo();
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
+    close(): void {
+        this.native.close();
+    }
+
     async append(
         events: EventInput[],
         options?: {
             condition?: AppendCondition;
-            trackingInfo?: TrackingInfo;
+            trackingInfo?: TrackingInfoInput;
         },
     ): Promise<bigint> {
         try {
             const jsEvents: JsEvent[] = events.map((e) => ({
-        eventType: e.eventType,
-        data: e.data instanceof Uint8Array ? e.data : new Uint8Array(e.data),
-        tags: e.tags,
-        uuid: e.uuid,
-        metadata: e.metadata,
-    }));
+                eventType: e.eventType,
+                data: e.data instanceof Uint8Array ? e.data : new Uint8Array(e.data),
+                tags: e.tags,
+                uuid: e.uuid,
+                metadata: e.metadata,
+            }));
 
-    const cond = options?.condition
-        ? {
-            failIfEventsMatch: options.condition.failIfEventsMatch,
-            after: toBigInt(options.condition.after),
+            const cond = options?.condition
+                ? {
+                    failIfEventsMatch: options.condition.failIfEventsMatch,
+                    after: toBigInt(options.condition.after),
+                }
+                : undefined;
+
+            const tracking = options?.trackingInfo
+                ? {
+                    source: options.trackingInfo.source,
+                    position: toBigInt(options.trackingInfo.position)!,
+                }
+                : undefined;
+
+            return await this.native.append(jsEvents, cond, tracking);
+        } catch (err) {
+            rethrowTypedError(err);
         }
-        : undefined;
-
-    const tracking = options?.trackingInfo
-            ? {
-                source: options.trackingInfo.source,
-                position: toBigInt(options.trackingInfo.position)!,
-        }
-    : undefined;
-
-    return await this.native.append(jsEvents, cond, tracking);
-    } catch (err) {
-        rethrowTypedError(err);
-    }
     }
 
     async read(options?: ReadOptions): Promise<ReadResponse> {
@@ -246,6 +329,27 @@ export class Client {
                     : undefined,
             );
             return new ReadResponse(stream);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
+    async readWithHead(options?: ReadOptions): Promise<ReadWithHeadResult> {
+        try {
+            const res = await this.native.readWithHead(
+                options
+                    ? {
+                        query: options.query,
+                        after: toBigInt(options.after),
+                        backwards: options.backwards,
+                        limit: options.limit,
+                    }
+                    : undefined,
+            );
+            return {
+                events: res.events.map(mapSequencedEvent),
+                head: res.head ?? null,
+            };
         } catch (err) {
             rethrowTypedError(err);
         }
@@ -299,35 +403,33 @@ export class Client {
             rethrowTypedError(err);
         }
     }
-
-    close(): void { this.native.close(); }
 }
 
 export class EmbeddedServer implements AsyncDisposable {
     private constructor(private readonly native: NativeEmbeddedServer) {}
 
-static async start(config: JsServerConfig): Promise<EmbeddedServer> {
-    try {
-        const native = await NativeEmbeddedServer.start(config);
-        return new EmbeddedServer(native);
-    } catch (err) {
-        rethrowTypedError(err);
+    static async start(config: JsServerConfig): Promise<EmbeddedServer> {
+        try {
+            const native = await NativeEmbeddedServer.start(config);
+            return new EmbeddedServer(native);
+        } catch (err) {
+            rethrowTypedError(err);
+        }
     }
-}
 
-get url(): string {
-    return this.native.url;
-}
-
-async stop(): Promise<void> {
-    try {
-        await this.native.stop();
-    } catch (err) {
-        rethrowTypedError(err);
+    get url(): string {
+        return this.native.url;
     }
-}
 
-async [Symbol.asyncDispose](): Promise<void> {
-    await this.stop();
-}
+    async stop(): Promise<void> {
+        try {
+            await this.native.stop();
+        } catch (err) {
+            rethrowTypedError(err);
+        }
+    }
+
+    async [Symbol.asyncDispose](): Promise<void> {
+        await this.stop();
+    }
 }
