@@ -243,6 +243,10 @@ zig_build_umadb: ensure_zigbuild
 	   RUSTFLAGS="-C target-cpu=$(CPU_LEVEL)" AWS_LC_SYS_CMAKE_BUILDER=1 cargo zigbuild --release --target $(RUST_TARGET).2.34 --package umadb; \
 	elif [[ "$(RUST_TARGET)" == *"linux-gnu"* ]]; then \
 	   AWS_LC_SYS_CMAKE_BUILDER=1 cargo zigbuild --release --target $(RUST_TARGET).2.34 --package umadb; \
+	elif [[ "$(RUST_TARGET)" == *"x86_64-unknown-linux-musl"* ]]; then \
+	   RUSTFLAGS="-C target-cpu=$(CPU_LEVEL)" AWS_LC_SYS_CMAKE_BUILDER=1 cargo zigbuild --release --target $(RUST_TARGET) --package umadb; \
+	elif [[ "$(RUST_TARGET)" == *"linux-musl"* ]]; then \
+	   AWS_LC_SYS_CMAKE_BUILDER=1 cargo zigbuild --release --target $(RUST_TARGET) --package umadb; \
 	else \
 	   AWS_LC_SYS_CMAKE_BUILDER=1 cargo build --release --target $(RUST_TARGET) --package umadb; \
 	fi
@@ -259,6 +263,14 @@ PHONY: build-zig-umadb-aarch64-unknown-linux-gnu
 build-zig-umadb-aarch64-unknown-linux-gnu:
 	$(MAKE) zig_build_umadb RUST_TARGET=aarch64-unknown-linux-gnu
 
+.PHONY: build-zig-umadb-x86_64-unknown-linux-musl
+build-zig-umadb-x86_64-unknown-linux-musl:
+	$(MAKE) zig_build_umadb RUST_TARGET=x86_64-unknown-linux-musl CPU_LEVEL=$(CPU_LEVEL)
+
+.PHONY: build-zig-umadb-aarch64-unknown-linux-musl
+build-zig-umadb-aarch64-unknown-linux-musl:
+	$(MAKE) zig_build_umadb RUST_TARGET=aarch64-unknown-linux-musl
+
 PHONY: build-zig-umadb-x86_64-apple-darwin
 build-zig-umadb-x86_64-apple-darwin:
 	$(MAKE) zig_build_umadb RUST_TARGET=x86_64-apple-darwin
@@ -272,6 +284,8 @@ PHONY: build-zig-umadb-all
 build-zig-umadb-all: \
 	build-zig-umadb-x86_64-unknown-linux-gnu \
 	build-zig-umadb-aarch64-unknown-linux-gnu \
+	build-zig-umadb-x86_64-unknown-linux-musl \
+	build-zig-umadb-aarch64-unknown-linux-musl \
 	build-zig-umadb-x86_64-apple-darwin \
 	build-zig-umadb-aarch64-apple-darwin
 

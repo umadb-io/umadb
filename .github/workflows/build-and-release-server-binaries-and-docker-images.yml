@@ -29,6 +29,20 @@ jobs:
             cpu_level: x86-64-v3
             artifact_name: umadb-x86_64-unknown-linux-gnu-v3
 
+          # Linux MUSL targets (statically linked via zigbuild)
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-musl
+            cpu_level: x86-64-v2
+            artifact_name: umadb-x86_64-unknown-linux-musl-v2
+          - os: ubuntu-latest
+            rust_target: x86_64-unknown-linux-musl
+            cpu_level: x86-64-v3
+            artifact_name: umadb-x86_64-unknown-linux-musl-v3
+          - os: ubuntu-latest
+            rust_target: aarch64-unknown-linux-musl
+            cpu_level: generic
+            artifact_name: umadb-aarch64-unknown-linux-musl
+            
           # --- Other Targets ---
           - os: ubuntu-latest
             rust_target: aarch64-unknown-linux-gnu
