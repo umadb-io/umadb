@@ -183,6 +183,7 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           NPM_CONFIG_PROVENANCE: true
+          NPM_CONFIG_ACCESS: public
         run: |
           npx napi prepublish -t npm --no-gh-release
           npm publish --access public --provenance
