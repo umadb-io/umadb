@@ -36,7 +36,7 @@ jobs:
         INITIAL: 100000
         DURATION: 15
     - name: Upload Plots
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v6
       with:
         name: benchmark-plots
         path: images*/*.png

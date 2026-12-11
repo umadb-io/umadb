@@ -64,7 +64,7 @@ jobs:
             test: true
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -115,7 +115,7 @@ jobs:
           node ./dist/cli.js --help
 
       - name: Upload native binary artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: bindings-${{ matrix.settings.target }}
           path: umadb-ts/js/*.node
@@ -123,7 +123,7 @@ jobs:
 
       - name: Upload generated JS/DTS loader
         if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: native-loader
           path: |
@@ -141,7 +141,7 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Setup Node.js
         uses: actions/setup-node@v4
@@ -156,14 +156,14 @@ jobs:
         run: npm ci
 
       - name: Download all native artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: umadb-ts/artifacts
           pattern: bindings-*
           merge-multiple: true
 
       - name: Download generated JS/DTS loader
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: native-loader
           path: umadb-ts/js
