@@ -45,7 +45,7 @@ impl UmaDbServerRequestHandler {
             // Create a channel to communicate with the async I/O shell.
             let (io_tx, io_rx) = tokio::sync::mpsc::unbounded_channel();
 
-            #[cfg(target_os = "linux")]
+            #[cfg(all(target_os = "linux", not(target_env = "musl")))]
             {
                 println!("UmaDB writing with io_uring");
                 let file_path = mvcc.db_path.clone();
@@ -55,7 +55,7 @@ impl UmaDbServerRequestHandler {
                 });
             }
 
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(all(target_os = "linux", not(target_env = "musl"))))]
             {
                 let mvcc_clone = Arc::clone(&mvcc);
                 std::thread::spawn(move || {

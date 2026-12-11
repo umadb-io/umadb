@@ -1,4 +1,4 @@
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
 pub mod io_shell {
     use crate::mvcc::PreparedCommit;
     use std::path::PathBuf;
@@ -70,7 +70,7 @@ pub mod io_shell {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(all(target_os = "linux", not(target_env = "musl"))))]
 pub mod io_shell {
     use crate::mvcc::{Mvcc, PreparedCommit};
     use std::sync::Arc;
