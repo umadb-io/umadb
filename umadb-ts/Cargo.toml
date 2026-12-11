@@ -3,6 +3,12 @@ name = "umadb-ts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Node.js / TypeScript bindings for UmaDB event store"
+keywords = ["event-store", "grpc", "client", "typescript", "nodejs"]
+categories = ["database", "network-programming"]
+publish = false
 
 [lib]
 crate-type = ["cdylib"]
@@ -15,8 +21,8 @@ napi-derive = "3.8"
 tokio = { version = "1", features = ["full", "signal"] }
 uuid = { version = "1", features = ["v4"] }
 umadb-dcb = { path = "../umadb-dcb" }
-umadb-client = { path = "../umadb-client" }
-umadb-server = { path = "../umadb-server" }
+umadb-client = { path = "../umadb-client", version = "0.8.5" }
+umadb-server = { path = "../umadb-server", version = "0.8.5" }
 
 [build-dependencies]
 napi-build = "2.6"
