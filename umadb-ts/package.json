@@ -56,5 +56,9 @@
   },
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/umadb-io/umadb.git"
   }
 }
