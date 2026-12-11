@@ -1,0 +1,171 @@
+name: umadb-ts
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths:
+      - 'umadb-ts/**'
+      - 'umadb-client/**'
+      - 'umadb-server/**'
+      - 'umadb-dcb/**'
+      - 'umadb-core/**'
+      - 'umadb-proto/**'
+      - '.github/workflows/umadb-ts.yml'
+  pull_request:
+    paths:
+      - 'umadb-ts/**'
+      - 'umadb-client/**'
+      - 'umadb-server/**'
+      - 'umadb-dcb/**'
+      - 'umadb-core/**'
+      - 'umadb-proto/**'
+      - '.github/workflows/umadb-ts.yml'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.settings.target }})
+    runs-on: ${{ matrix.settings.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        settings:
+          - host: macos-15
+            target: aarch64-apple-darwin
+            build: npx napi build --platform --release --target aarch64-apple-darwin --esm --js native.js --dts native.d.ts -o ./js
+            test: true
+          - host: macos-15
+            target: x86_64-apple-darwin
+            build: npx napi build --platform --release --target x86_64-apple-darwin --esm --js native.js --dts native.d.ts -o ./js
+            test: false
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            build: npx napi build --platform --release --target x86_64-unknown-linux-gnu --esm --js native.js --dts native.d.ts -o ./js
+            test: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            build: npx napi build --platform --release --target aarch64-unknown-linux-gnu --use-napi-cross --esm --js native.js --dts native.d.ts -o ./js
+            test: false
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            build: npx napi build --platform --release --target x86_64-unknown-linux-musl --use-napi-cross --esm --js native.js --dts native.d.ts -o ./js
+            test: false
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            build: npx napi build --platform --release --target aarch64-unknown-linux-musl --use-napi-cross --esm --js native.js --dts native.d.ts -o ./js
+            test: false
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            build: npx napi build --platform --release --target x86_64-pc-windows-msvc --esm --js native.js --dts native.d.ts -o ./js
+            test: true
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: umadb-ts/package-lock.json
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.settings.target }}
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install dependencies
+        working-directory: umadb-ts
+        run: npm ci
+
+      - name: Build native addon
+        working-directory: umadb-ts
+        run: ${{ matrix.settings.build }}
+
+      - name: Build TypeScript and run Vitest
+        if: matrix.settings.test
+        working-directory: umadb-ts
+        run: |
+          npm run build:ts
+          npm run build:copy-native
+          npm test
+          node ./dist/cli.js --help
+
+      - name: Upload native binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bindings-${{ matrix.settings.target }}
+          path: umadb-ts/js/*.node
+          if-no-files-found: error
+
+      - name: Upload generated JS/DTS loader
+        if: matrix.settings.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-loader
+          path: |
+            umadb-ts/js/native.js
+            umadb-ts/js/native.d.ts
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+          cache-dependency-path: umadb-ts/package-lock.json
+
+      - name: Install dependencies
+        working-directory: umadb-ts
+        run: npm ci
+
+      - name: Download all native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: umadb-ts/artifacts
+          pattern: bindings-*
+          merge-multiple: true
+
+      - name: Download generated JS/DTS loader
+        uses: actions/download-artifact@v4
+        with:
+          name: native-loader
+          path: umadb-ts/js
+
+      - name: Create platform npm packages and move binaries
+        working-directory: umadb-ts
+        run: |
+          npx napi create-npm-dirs
+          npx napi artifacts --dir ./artifacts
+
+      - name: Build TypeScript dist (without local .node binaries)
+        working-directory: umadb-ts
+        run: npm run build:publish
+
+      - name: Publish platform packages and main package
+        working-directory: umadb-ts
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          npx napi prepublish -t npm --skip-gh-release
+          npm publish --access public --provenance
