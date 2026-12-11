@@ -172,7 +172,7 @@ jobs:
         working-directory: umadb-ts
         run: |
           npx napi create-npm-dirs
-          npx napi artifacts --dir ./artifacts
+          npx napi artifacts -d ./artifacts
 
       - name: Build TypeScript dist (without local .node binaries)
         working-directory: umadb-ts
@@ -182,6 +182,7 @@ jobs:
         working-directory: umadb-ts
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_CONFIG_PROVENANCE: true
         run: |
-          npx napi prepublish -t npm --skip-gh-release
+          npx napi prepublish -t npm --no-gh-release
           npm publish --access public --provenance
