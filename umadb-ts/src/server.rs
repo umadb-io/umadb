@@ -140,7 +140,7 @@ impl NativeEmbeddedServer {
 }
 
 #[napi]
-pub async fn run_cli(args: Vec<String>) -> Result<()> {
+pub fn parse_cli_args(args: Vec<String>) -> JsServerConfig {
     let parsed = match CliArgs::try_parse_from(args) {
         Ok(a) => a,
         Err(e) => {
@@ -149,28 +149,14 @@ pub async fn run_cli(args: Vec<String>) -> Result<()> {
         }
     };
 
-    raise_open_file_limit();
-
-    let cfg = JsServerConfig {
+    JsServerConfig {
         db_path: parsed.db_path,
-        listen: Some(parsed.listen.clone()),
+        listen: Some(parsed.listen),
         tls_cert: parsed.tls_cert,
         tls_key: parsed.tls_key,
         api_key: parsed.api_key,
         page_cache_max_pages: parsed.page_cache_max_pages.map(|v| v as u32),
         page_cache_max_mb: parsed.page_cache_max_mb.map(|v| v as u32),
         zero_fill_pages: parsed.zero_fill_pages,
-    };
-
-    let server_opts = build_server_options(&cfg, &parsed.listen)?;
-    let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
-
-    tokio::spawn(async move {
-        let _ = tokio::signal::ctrl_c().await;
-        let _ = shutdown_tx.send(());
-    });
-
-    start_server_with_options(server_opts, shutdown_rx, None)
-        .await
-        .map_err(|e| napi::Error::new(Status::GenericFailure, format!("Server error: {e}")))
+    }
 }

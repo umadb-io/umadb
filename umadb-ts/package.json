@@ -39,7 +39,7 @@
     "build:rust": "napi build --platform --release --esm --js native.js --dts native.d.ts -o ./js",
     "build:rust:debug": "napi build --platform --esm --js native.js --dts native.d.ts -o ./js",
     "build:ts": "tsc -p tsconfig.json",
-    "build:copy-native": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist',{recursive:true}); for (const f of fs.readdirSync('js')) if (f.startsWith('native.') || f.endsWith('.node')) fs.copyFileSync('js/'+f, 'dist/'+f); })\"",
+    "build:copy-native": "node -e \"import('node:fs').then(fs => { fs.mkdirSync('dist',{recursive:true}); for (const f of fs.readdirSync('js')) if (f.startsWith('native.') || f.endsWith('.node')) fs.copyFileSync('js/'+f, 'dist/'+f); fs.chmodSync('dist/cli.js', 0o755); })\"",
     "build": "npm run build:rust && npm run build:ts && npm run build:copy-native",
     "build:debug": "npm run build:rust:debug && npm run build:ts && npm run build:copy-native",
     "test": "vitest run"

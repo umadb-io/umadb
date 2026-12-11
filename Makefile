@@ -59,7 +59,9 @@ UVX ?= uvx@$(UV_VERSION)
 .PHONY: build-local-docker-arm64
 .PHONY: approve-umadb-ts-esbuild
 .PHONY: build-and-test-umadb-ts
-.PHONY: serve-umadb-ts
+.PHONY: build-umadb-ts
+.PHONY: serve-umadb-ts-with-node
+.PHONY: serve-umadb-ts-with-npx
 
 clean:
 	cargo clean
@@ -540,7 +542,13 @@ build-and-test-umadb-ts:
 	npm run build:debug && \
 	npm test
 
-serve-umadb-ts:
-#	npx umadb --help
+build-umadb-ts:
 	cd umadb-ts && \
-    npx umadb --listen 127.0.0.1:50051 --db-path /tmp/test-uma.db
+	npm install && \
+	npm run build
+
+serve-umadb-ts-with-npx:
+	cd umadb-ts && npx umadb
+
+serve-umadb-ts-with-node:
+	node ./umadb-ts/dist/cli.js
