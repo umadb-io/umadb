@@ -7,7 +7,7 @@ Requires Node.js >= 20.
 ## Features
 
 - **Drop-in Emmett `EventStore`:** Full support for `readStream`, `aggregateStream`, `appendToStream`, `streamExists`, `CommandHandler`, and all Emmett optimistic concurrency modes (`STREAM_DOES_NOT_EXIST`, `STREAM_EXISTS`, `NO_CONCURRENCY_CHECK`, and exact `bigint` versions).
-- **Live Consumers & Projections:** `umaDbEventStoreConsumer` with `projector()`, `reactor()`, and `processor()` helpers, DCB query filtering, and automatic server-side checkpointing via UmaDB `TrackingInfo`—no separate checkpoint database required.
+- **Subscriptions, Projectors & Atomic Policies:** Direct `eventStore.subscribe()` returning deserialized Emmett `ReadEvent`s, plus `umaDbEventStoreConsumer` with `projector()`, `policy()`, and custom `processor()` support—enabling both read-model projections and atomic exactly-once upstream-to-downstream event processing via UmaDB `TrackingInfo`.
 - **Native DCB Extensions:** Graduate from single-stream aggregates to multi-entity Dynamic Consistency Boundaries on the same store using `extractTags`, `aggregateBoundary()`, and `appendToBoundary()`.
 - **Zero-Docker Testing:** `@umadb/emmett/testing` provides `withUmaDbEventStore()` backed by UmaDB's embedded Rust server for fast, isolated integration tests.
 
@@ -103,23 +103,59 @@ If you already manage an UmaDB `Client` instance, pass it directly to `getUmaDbE
 
 ## Subscriptions & Consumers
 
-`umaDbEventStoreConsumer` subscribes to live events from UmaDB and persists each processor's checkpoint atomically in UmaDB using `TrackingInfo` (keyed by `processorId`), so restarts resume cleanly without reprocessing.
+### Direct Subscriptions
+
+Use `eventStore.subscribe()` to stream live deserialized Emmett `ReadEvent`s directly (each carrying `metadata.globalPosition` and `metadata.streamName`):
+
+```typescript
+await using sub = await eventStore.subscribe<ShoppingCartEvent>({
+  query: { items: [{ types: ['ProductItemAdded'] }] },
+});
+
+for await (const event of sub) {
+  console.log(event.metadata.globalPosition, event.metadata.streamName, event.data);
+  break;
+}
+```
+
+### Consumer, Projectors & Atomic Policies
+
+Following Emmett's **Consumer / Processor** separation, `umaDbEventStoreConsumer` handles event delivery from an upstream `UmaDbEventStore`, while each processor owns its own checkpointing:
+
+- **`projector()` (`umaDbProjector`)** — for read models or side effects. Optionally stores checkpoints in `checkpointStore` (defaults to the upstream `eventStore`), or set `storeCheckpoints: false` if your read model manages its own checkpoints.
+- **`policy()` (`umaDbPolicy`)** — for UmaDB's **atomic exactly-once** event processing. Reads its checkpoint from `downstream.client.getTrackingInfo(source)` and atomically appends newly generated events *alongside* `trackingInfo` into `downstream` (which can be a separate UmaDB instance or the same one).
+- **`processor()`** — register any custom `UmaDbEventProcessor` implementing `start()` and `handle()`.
 
 ```typescript
 import { umaDbEventStoreConsumer } from '@umadb/emmett';
 
-const consumer = umaDbEventStoreConsumer({ eventStore });
+const consumer = umaDbEventStoreConsumer({ eventStore: upstream });
 
+// 1. Read-model projection
 consumer.projector<ShoppingCartEvent>({
-  processorId: 'cart-totals',
-  // Optional: filter server-side with an UmaDB DCB query
-  query: { items: [{ types: ['ProductItemAdded'] }] },
-  eachMessage: async (event) => {
-    console.log(
-      `[${event.metadata.globalPosition}] ${event.metadata.streamName}:`,
-      event.data,
-    );
-  },
+    processorId: 'cart-totals',
+    query: { items: [{ types: ['ProductItemAdded'] }] },
+    eachMessage: async (event) => {
+        console.log(
+            `[${event.metadata.globalPosition}] ${event.metadata.streamName}:`,
+            event.data,
+        );
+    },
+});
+
+// 2. Atomic exactly-once policy (upstream UmaDB -> downstream UmaDB)
+consumer.policy<ShoppingCartEvent, BillingEvent>({
+    processorId: 'billing-policy',
+    source: 'carts-upstream',
+    downstream,
+    handle: (event) => {
+        if (event.type === 'ShoppingCartConfirmed') {
+            return {
+                streamName: `invoice-${event.metadata.streamName}`,
+                events: [{ type: 'InvoiceIssued', data: { cartId: event.metadata.streamName } }],
+            };
+        }
+    },
 });
 
 // Start processing in the background
@@ -130,7 +166,9 @@ await consumer.stop();
 await running;
 ```
 
-### Processor Options (`UmaDbEventProcessorOptions`)
+You can also pass `trackingInfo` directly to `appendToStream()` or `appendToBoundary()` when sinking events from any external upstream source into UmaDB.
+
+### Projector Options (`UmaDbProjectorOptions`)
 
 | Option | Type | Default | Description |
 |---|---|---|---|
@@ -138,8 +176,21 @@ await running;
 | `query` | `Query` | `undefined` | Optional UmaDB query to filter events by types and/or tags. |
 | `startFrom` | `'start' \| 'end' \| bigint` | `'start'` | Starting position when no checkpoint exists yet. |
 | `storeCheckpoints` | `boolean` | `true` | Load and save checkpoints automatically via UmaDB `TrackingInfo`. |
+| `checkpointStore` | `UmaDbEventStore` | upstream `eventStore` | UmaDB store used to read/write checkpoints when `storeCheckpoints` is `true`. |
 | `eachMessage` | `(event, ctx) => Promise<void> \| void` | `undefined` | Handle one event at a time. |
 | `eachBatch` | `(events, ctx) => Promise<void> \| void` | `undefined` | Handle a batch of events. |
+
+### Policy Options (`UmaDbPolicyOptions`)
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `processorId` | `string` | *(required)* | Unique processor ID. |
+| `source` | `string` | `processorId` | Upstream source name recorded in UmaDB `TrackingInfo.source`. |
+| `query` | `Query` | `undefined` | Optional UmaDB query to filter upstream events by types and/or tags. |
+| `startFrom` | `'start' \| 'end' \| bigint` | `'start'` | Starting position when no checkpoint exists yet. |
+| `downstream` | `UmaDbEventStore` | upstream `eventStore` | Downstream UmaDB store where generated events and `TrackingInfo` are committed atomically. |
+| `handle` | `(event, ctx) => PolicyOutput \| Promise<PolicyOutput>` | *(required)* | Returns `{ streamName, events }` or `{ events, tags, boundary, after }` to append atomically (or `void`/`null` to advance the checkpoint without writing events). |
+
 
 ## Dynamic Consistency Boundaries (DCB)
 

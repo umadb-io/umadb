@@ -5,11 +5,13 @@ import { withUmaDbEventStore } from '../dist/testing.js';
 
 type CartEvent =
     | Event<'ItemAdded', { productId: string; quantity: number }>
-    | Event<'CartCheckedOut', { total: number }>;
+    | Event<'CartCheckedOut', { cartId: string; total: number }>;
 
-async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+type BillingEvent = Event<'InvoiceIssued', { cartId: string; amount: number }>;
+
+async function waitFor(predicate: () => boolean | Promise<boolean>, timeoutMs = 2000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (!predicate()) {
+    while (!(await predicate())) {
         if (Date.now() > deadline) {
             throw new Error(`Timed out after ${timeoutMs}ms waiting for condition`);
         }
@@ -17,7 +19,24 @@ async function waitFor(predicate: () => boolean, timeoutMs = 2000): Promise<void
     }
 }
 
-describe('umaDbEventStoreConsumer', () => {
+describe('umaDbEventStore.subscribe & umaDbEventStoreConsumer', () => {
+    it('subscribes directly via eventStore.subscribe() with deserialized ReadEvents', async () => {
+        await withUmaDbEventStore(async (eventStore) => {
+            await eventStore.appendToStream<CartEvent>('cart-1', [
+                { type: 'ItemAdded', data: { productId: 'shoes', quantity: 2 } },
+            ]);
+
+                await using sub = await eventStore.subscribe<CartEvent>();
+            for await (const ev of sub) {
+                expect(ev.type).toBe('ItemAdded');
+                expect(ev.data).toEqual({ productId: 'shoes', quantity: 2 });
+                expect(ev.metadata.streamName).toBe('cart-1');
+                expect(ev.metadata.globalPosition).toBe(1n);
+                break;
+            }
+        });
+    });
+
     it('projects live events across streams and stops cleanly', async () => {
         await withUmaDbEventStore(async (eventStore) => {
             const totals: Record<string, number> = {};
@@ -57,54 +76,73 @@ describe('umaDbEventStoreConsumer', () => {
         });
     });
 
-    it('resumes from UmaDB TrackingInfo checkpoints without reprocessing', async () => {
-        await withUmaDbEventStore(async (eventStore) => {
-            const seenPositions: bigint[] = [];
+    it('runs an atomic exactly-once policy from an upstream UmaDB to a downstream UmaDB', async () => {
+        await withUmaDbEventStore(async (upstream) => {
+            await withUmaDbEventStore(async (downstream) => {
+                // Append 2 events upstream (only the second triggers an invoice)
+                await upstream.appendToStream<CartEvent>('cart-1', [
+                    { type: 'ItemAdded', data: { productId: 'shoes', quantity: 1 } },
+                    { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 99 } },
+                ]);
 
-            // Append 2 initial events
-            await eventStore.appendToStream<CartEvent>('cart-1', [
-                { type: 'ItemAdded', data: { productId: 'a', quantity: 1 } },
-                { type: 'ItemAdded', data: { productId: 'b', quantity: 1 } },
-            ]);
+                const createConsumer = () => {
+                    const consumer = umaDbEventStoreConsumer({
+                        eventStore: upstream,
+                        batchTimeoutMs: 25,
+                    });
+                    consumer.policy<CartEvent, BillingEvent>({
+                        processorId: 'billing-policy',
+                        source: 'carts-upstream',
+                        downstream,
+                        handle: (ev) => {
+                            if (ev.type === 'CartCheckedOut') {
+                                return {
+                                    streamName: `invoice-${ev.data.cartId}`,
+                                    events: [
+                                        {
+                                            type: 'InvoiceIssued',
+                                            data: {
+                                                cartId: ev.data.cartId,
+                                                amount: ev.data.total,
+                                            },
+                                        },
+                                    ],
+                                };
+                            }
+                        },
+                    });
+                    return consumer;
+                };
 
-            // First consumer run processes positions 1n and 2n
-            const consumer1 = umaDbEventStoreConsumer({ eventStore, batchTimeoutMs: 25 });
-            consumer1.reactor<CartEvent>({
-                processorId: 'durable-reactor',
-                eachMessage: (ev) => {
-                    seenPositions.push(ev.metadata.globalPosition);
-                },
+                // Run 1: processes upstream positions 1n and 2n, atomically writing invoice-cart-1 + trackingInfo
+                const consumer1 = createConsumer();
+                const run1 = consumer1.start();
+                await waitFor(async () => (await downstream.client.getTrackingInfo('carts-upstream')) === 2n);
+                await consumer1.stop();
+                await run1;
+
+                const inv1 = await downstream.readStream<BillingEvent>('invoice-cart-1');
+                expect(inv1.events).toHaveLength(1);
+                expect(inv1.events[0].data).toEqual({ cartId: 'cart-1', amount: 99 });
+
+                // Append a 3rd upstream event while offline
+                await upstream.appendToStream<CartEvent>('cart-2', [
+                    { type: 'CartCheckedOut', data: { cartId: 'cart-2', total: 150 } },
+                ]);
+
+                // Run 2: resumes strictly from downstream's checkpoint (2n) -> processes only 3n
+                const consumer2 = createConsumer();
+                const run2 = consumer2.start();
+                await waitFor(async () => (await downstream.client.getTrackingInfo('carts-upstream')) === 3n);
+                await consumer2.stop();
+                await run2;
+
+                // cart-1 was not reprocessed; cart-2 now has its invoice
+                expect((await downstream.readStream<BillingEvent>('invoice-cart-1')).events).toHaveLength(1);
+                const inv2 = await downstream.readStream<BillingEvent>('invoice-cart-2');
+                expect(inv2.events).toHaveLength(1);
+                expect(inv2.events[0].data).toEqual({ cartId: 'cart-2', amount: 150 });
             });
-
-            const run1 = consumer1.start();
-            await waitFor(() => seenPositions.length === 2);
-            await consumer1.stop();
-            await run1;
-
-            expect(seenPositions).toEqual([1n, 2n]);
-            expect(await eventStore.client.getTrackingInfo('durable-reactor')).toBe(2n);
-
-            // Append a 3rd event while consumer is offline
-            await eventStore.appendToStream<CartEvent>('cart-1', [
-                { type: 'CartCheckedOut', data: { total: 42 } },
-            ]);
-
-            // Second consumer run with same processorId resumes strictly from position 3n
-            const consumer2 = umaDbEventStoreConsumer({ eventStore, batchTimeoutMs: 25 });
-            consumer2.reactor<CartEvent>({
-                processorId: 'durable-reactor',
-                eachMessage: (ev) => {
-                    seenPositions.push(ev.metadata.globalPosition);
-                },
-            });
-
-            const run2 = consumer2.start();
-            await waitFor(() => seenPositions.length === 3);
-            await consumer2.stop();
-            await run2;
-
-            expect(seenPositions).toEqual([1n, 2n, 3n]);
-            expect(await eventStore.client.getTrackingInfo('durable-reactor')).toBe(3n);
         });
     });
 
@@ -114,9 +152,9 @@ describe('umaDbEventStoreConsumer', () => {
 
             await eventStore.appendToStream<CartEvent>('cart-1', [
                 { type: 'ItemAdded', data: { productId: 'a', quantity: 1 } },
-                { type: 'CartCheckedOut', data: { total: 100 } },
+                { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 100 } },
                 { type: 'ItemAdded', data: { productId: 'b', quantity: 2 } },
-                { type: 'CartCheckedOut', data: { total: 250 } },
+                { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 250 } },
             ]);
 
             const consumer = umaDbEventStoreConsumer({ eventStore, batchTimeoutMs: 25 });

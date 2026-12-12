@@ -1,61 +1,199 @@
 import type { Event, ReadEvent } from '@event-driven-io/emmett';
-import {
-    CancelledByUserError,
-    TimeoutError,
-    type Query,
-    type Subscription,
-} from 'umadb';
-import {
-    deserializeUmaDbEvent,
-    type UmaDbEventStore,
-    type UmaDbReadEventMetadata,
-    type UmaDbStreamVersion,
+import { CancelledByUserError, TimeoutError, type Query } from 'umadb';
+import type {
+    UmaDbEventStore,
+    UmaDbEventStoreSubscription,
+    UmaDbReadEventMetadata,
+    UmaDbStreamVersion,
 } from './umaDbEventStore.js';
 
 export type UmaDbConsumerStartFrom = 'start' | 'end' | UmaDbStreamVersion;
 
 export interface UmaDbProcessorContext {
     processorId: string;
-    eventStore: UmaDbEventStore;
+    upstream: UmaDbEventStore;
 }
 
-export interface UmaDbEventProcessorOptions<EventType extends Event = Event> {
-    /** Unique processor ID — also used as the UmaDB `TrackingInfo.source` checkpoint key. */
+/**
+ * Low-level processor contract: owns its own starting position (`start`)
+ * and event-handling logic (`handle`). The consumer only handles delivery.
+ */
+export interface UmaDbEventProcessor<EventType extends Event = Event> {
+    readonly id: string;
+    readonly query?: Query;
+    start(context: UmaDbProcessorContext): Promise<UmaDbConsumerStartFrom | null>;
+    handle(
+        events: ReadEvent<EventType, UmaDbReadEventMetadata>[],
+        context: UmaDbProcessorContext,
+    ): Promise<void>;
+}
+
+export interface UmaDbProjectorOptions<EventType extends Event = Event> {
     processorId: string;
-
-    /** Optional UmaDB DCB query to filter which event types/tags this processor receives. */
     query?: Query;
-
-    /** Where to start if no checkpoint exists yet. Defaults to `'start'`. */
     startFrom?: UmaDbConsumerStartFrom;
-
     /**
-     * When `true` (default), loads the last checkpoint from `client.getTrackingInfo(processorId)`
-     * on startup and atomically records the latest processed position after each batch.
+     * When `true` (default), checkpoints are stored via UmaDB `TrackingInfo` on
+     * `checkpointStore` (which defaults to the upstream `eventStore`).
+     * Set to `false` if your projection manages its own checkpoints.
      */
     storeCheckpoints?: boolean;
-
-    /** Handle one event at a time (convenience alternative to `eachBatch`). */
+    checkpointStore?: UmaDbEventStore;
     eachMessage?: (
         event: ReadEvent<EventType, UmaDbReadEventMetadata>,
         context: UmaDbProcessorContext,
     ) => Promise<void> | void;
-
-    /** Handle a batch of events delivered by UmaDB. */
     eachBatch?: (
         events: ReadEvent<EventType, UmaDbReadEventMetadata>[],
         context: UmaDbProcessorContext,
     ) => Promise<void> | void;
 }
 
-export interface UmaDbEventProcessor<EventType extends Event = Event>
-    extends UmaDbEventProcessorOptions<EventType> {
-    readonly id: string;
+export type UmaDbPolicyOutput<OutEvent extends Event = Event> =
+    | {
+    streamName: string;
+    events: OutEvent[];
+    expectedStreamVersion?: UmaDbStreamVersion;
+}
+    | {
+    events: OutEvent[];
+    tags?: string[] | ((event: OutEvent) => string[]);
+    boundary?: Query;
+    after?: UmaDbStreamVersion | null;
+}
+    | void
+    | null;
+
+export interface UmaDbPolicyOptions<
+    InEvent extends Event = Event,
+    OutEvent extends Event = Event,
+> {
+    processorId: string;
+    /** Upstream source name used as UmaDB `TrackingInfo.source`. Defaults to `processorId`. */
+    source?: string;
+    query?: Query;
+    startFrom?: UmaDbConsumerStartFrom;
+    /**
+     * Downstream UmaDB event store where resulting events and `TrackingInfo` are
+     * recorded atomically. Defaults to the consumer's upstream `eventStore`.
+     */
+    downstream?: UmaDbEventStore;
+    /**
+     * Pure/async policy function: receives an upstream event and returns new events
+     * to record atomically with its upstream position (or `void`/`null` to skip).
+     */
+    handle: (
+        event: ReadEvent<InEvent, UmaDbReadEventMetadata>,
+        context: UmaDbProcessorContext & { downstream: UmaDbEventStore },
+    ) => Promise<UmaDbPolicyOutput<OutEvent>> | UmaDbPolicyOutput<OutEvent>;
+}
+
+/**
+ * Creates a projector/reactor processor for read models or side effects.
+ */
+export function umaDbProjector<EventType extends Event = Event>(
+    options: UmaDbProjectorOptions<EventType>,
+): UmaDbEventProcessor<EventType> {
+    if (!options.eachMessage && !options.eachBatch) {
+        throw new TypeError(
+            `Processor "${options.processorId}" must define either eachMessage or eachBatch`,
+        );
+    }
+
+    const useCheckpoints = options.storeCheckpoints ?? true;
+
+    return {
+        id: options.processorId,
+        query: options.query,
+        async start(context) {
+            if (useCheckpoints) {
+                const store = options.checkpointStore ?? context.upstream;
+                const saved = await store.client.getTrackingInfo(options.processorId);
+                if (saved !== null) {
+                    return saved;
+                }
+            }
+            return options.startFrom ?? 'start';
+        },
+        async handle(events, context) {
+            if (options.eachBatch) {
+                await options.eachBatch(events, context);
+            }
+            if (options.eachMessage) {
+                for (const ev of events) {
+                    await options.eachMessage(ev, context);
+                }
+            }
+            if (useCheckpoints && events.length > 0) {
+                const store = options.checkpointStore ?? context.upstream;
+                const lastPosition = events[events.length - 1].metadata.globalPosition;
+                await store.client.append([], {
+                    trackingInfo: {
+                        source: options.processorId,
+                        position: lastPosition,
+                    },
+                });
+            }
+        },
+    };
+}
+
+/**
+ * Creates an atomic exactly-once policy processor: resumes from `downstream.client.getTrackingInfo(source)`
+ * and records generated events + upstream `TrackingInfo` in a single atomic UmaDB append.
+ */
+export function umaDbPolicy<
+    InEvent extends Event = Event,
+    OutEvent extends Event = Event,
+>(options: UmaDbPolicyOptions<InEvent, OutEvent>): UmaDbEventProcessor<InEvent> {
+    const source = options.source ?? options.processorId;
+
+    return {
+        id: options.processorId,
+        query: options.query,
+        async start(context) {
+            const downstream = options.downstream ?? context.upstream;
+            const saved = await downstream.client.getTrackingInfo(source);
+            if (saved !== null) {
+                return saved;
+            }
+            return options.startFrom ?? 'start';
+        },
+        async handle(events, context) {
+            const downstream = options.downstream ?? context.upstream;
+
+            for (const ev of events) {
+                const trackingInfo = {
+                    source,
+                    position: ev.metadata.globalPosition,
+                };
+
+                const result = await options.handle(ev, { ...context, downstream });
+
+                if (!result || result.events.length === 0) {
+                    // Advance checkpoint even when policy emits no new events
+                    await downstream.client.append([], { trackingInfo });
+                } else if ('streamName' in result) {
+                    await downstream.appendToStream(result.streamName, result.events, {
+                        expectedStreamVersion: result.expectedStreamVersion,
+                        trackingInfo,
+                    });
+                } else {
+                    await downstream.appendToBoundary(result.events, {
+                        tags: result.tags,
+                        boundary: result.boundary,
+                        after: result.after,
+                        trackingInfo,
+                    });
+                }
+            }
+        },
+    };
 }
 
 export interface UmaDbEventStoreConsumerOptions {
     eventStore: UmaDbEventStore;
-    processors?: UmaDbEventProcessorOptions[];
+    processors?: UmaDbEventProcessor[];
     /** Poll timeout in ms for `nextBatchTimeout` so `stop()` stays responsive. Defaults to `100`. */
     batchTimeoutMs?: number;
 }
@@ -65,26 +203,19 @@ export interface UmaDbEventStoreConsumer extends AsyncDisposable {
     readonly processors: UmaDbEventProcessor[];
 
     processor<EventType extends Event = Event>(
-        options: UmaDbEventProcessorOptions<EventType>,
+        proc: UmaDbEventProcessor<EventType>,
     ): UmaDbEventProcessor<EventType>;
 
-    /** Emmett-style alias for `processor()` for read-model projections. */
     projector<EventType extends Event = Event>(
-        options: UmaDbEventProcessorOptions<EventType>,
+        options: UmaDbProjectorOptions<EventType>,
     ): UmaDbEventProcessor<EventType>;
 
-    /** Emmett-style alias for `processor()` for side-effect reactors. */
-    reactor<EventType extends Event = Event>(
-        options: UmaDbEventProcessorOptions<EventType>,
-    ): UmaDbEventProcessor<EventType>;
+    policy<InEvent extends Event = Event, OutEvent extends Event = Event>(
+        options: UmaDbPolicyOptions<InEvent, OutEvent>,
+    ): UmaDbEventProcessor<InEvent>;
 
-    /** Starts all registered processors and resolves once `stop()` has completed. */
     start(): Promise<void>;
-
-    /** Cancels all active subscriptions and waits for in-flight batches to finish. */
     stop(): Promise<void>;
-
-    /** Alias for `stop()`. */
     close(): Promise<void>;
 }
 
@@ -96,59 +227,37 @@ export function umaDbEventStoreConsumer(
 
     let isRunning = false;
     let startPromise: Promise<void> | undefined;
-    const activeSubscriptions = new Set<Subscription>();
-    const processors: UmaDbEventProcessor[] = [];
+    const activeSubscriptions = new Set<UmaDbEventStoreSubscription>();
+    const processors: UmaDbEventProcessor[] = [...(options.processors ?? [])];
 
-    const registerProcessor = <EventType extends Event = Event>(
-        procOptions: UmaDbEventProcessorOptions<EventType>,
+    const register = <EventType extends Event = Event>(
+        proc: UmaDbEventProcessor<EventType>,
     ): UmaDbEventProcessor<EventType> => {
-        if (!procOptions.eachMessage && !procOptions.eachBatch) {
-            throw new TypeError(
-                `Processor "${procOptions.processorId}" must define either eachMessage or eachBatch`,
-            );
-        }
-        const proc: UmaDbEventProcessor<EventType> = {
-            ...procOptions,
-            id: procOptions.processorId,
-        };
         processors.push(proc as unknown as UmaDbEventProcessor);
         return proc;
     };
 
-    for (const proc of options.processors ?? []) {
-        registerProcessor(proc);
-    }
-
-    const resolveStartAfter = async (
-        proc: UmaDbEventProcessor,
+    const resolveAfter = async (
+        startFrom: UmaDbConsumerStartFrom | null,
     ): Promise<UmaDbStreamVersion | null> => {
-        const useCheckpoints = proc.storeCheckpoints ?? true;
-        if (useCheckpoints) {
-            const saved = await eventStore.client.getTrackingInfo(proc.processorId);
-            if (saved !== null) {
-                return saved;
-            }
-        }
-
-        const startFrom = proc.startFrom ?? 'start';
-        if (startFrom === 'start') return null;
+        if (startFrom === null || startFrom === 'start') return null;
         if (startFrom === 'end') return await eventStore.client.head();
         return startFrom;
     };
 
     const runProcessor = async (proc: UmaDbEventProcessor): Promise<void> => {
-        const useCheckpoints = proc.storeCheckpoints ?? true;
-        const after = await resolveStartAfter(proc);
-        const sub = await eventStore.client.subscribe({
+        const context: UmaDbProcessorContext = {
+            processorId: proc.id,
+            upstream: eventStore,
+        };
+
+        const startFrom = await proc.start(context);
+        const after = await resolveAfter(startFrom);
+        const sub = await eventStore.subscribe({
             query: proc.query,
             after,
         });
         activeSubscriptions.add(sub);
-
-        const context: UmaDbProcessorContext = {
-            processorId: proc.processorId,
-            eventStore,
-        };
 
         try {
             while (isRunning) {
@@ -169,26 +278,7 @@ export function umaDbEventStoreConsumer(
                     break;
                 }
 
-                const readEvents = batch.map((seq) => deserializeUmaDbEvent(seq));
-
-                if (proc.eachBatch) {
-                    await proc.eachBatch(readEvents, context);
-                }
-                if (proc.eachMessage) {
-                    for (const ev of readEvents) {
-                        await proc.eachMessage(ev, context);
-                    }
-                }
-
-                if (useCheckpoints) {
-                    const lastPosition = batch[batch.length - 1].position;
-                    await eventStore.client.append([], {
-                        trackingInfo: {
-                            source: proc.processorId,
-                            position: lastPosition,
-                        },
-                    });
-                }
+                await proc.handle(batch, context);
             }
         } finally {
             activeSubscriptions.delete(sub);
@@ -222,9 +312,9 @@ export function umaDbEventStoreConsumer(
             return isRunning;
         },
         processors,
-        processor: registerProcessor,
-        projector: registerProcessor,
-        reactor: registerProcessor,
+        processor: register,
+        projector: (opts) => register(umaDbProjector(opts)),
+        policy: (opts) => register(umaDbPolicy(opts)),
         start,
         stop,
         close: stop,

@@ -25,6 +25,8 @@ import {
     type EventInput,
     type Query,
     type SequencedEvent,
+    type SubscribeOptions,
+    type TrackingInfoInput,
 } from 'umadb';
 
 export type UmaDbStreamVersion = bigint;
@@ -61,6 +63,14 @@ export interface UmaDbEventStoreOptions {
 
 export type UmaDbReadEventMetadata = ReadEventMetadataWithGlobalPosition<UmaDbStreamVersion>;
 
+export type UmaDbAppendToStreamOptions<
+    EventType extends Event = Event,
+    EventPayloadType extends Event = EventType,
+> = AppendToStreamOptions<UmaDbStreamVersion, EventType, EventPayloadType> & {
+    /** Optional UmaDB upstream tracking info recorded atomically with the appended events. */
+    trackingInfo?: TrackingInfoInput;
+};
+
 export interface AggregateBoundaryOptions<State, EventType extends Event> {
     evolve: (currentState: State, event: ReadEvent<EventType, UmaDbReadEventMetadata>) => State;
     initialState: () => State;
@@ -72,12 +82,32 @@ export interface AggregateBoundaryResult<State> {
     eventsCount: bigint;
 }
 
+export interface UmaDbEventStoreSubscription<EventType extends Event = Event>
+    extends AsyncIterable<ReadEvent<EventType, UmaDbReadEventMetadata>>,
+        AsyncDisposable {
+    nextBatch(): Promise<ReadEvent<EventType, UmaDbReadEventMetadata>[]>;
+    nextBatchTimeout(timeoutMs: number): Promise<ReadEvent<EventType, UmaDbReadEventMetadata>[]>;
+    cancel(): void;
+}
+
 export interface UmaDbEventStore extends EventStore<UmaDbReadEventMetadata> {
     /** Underlying UmaDB client instance. */
     readonly client: Client;
 
     /** Closes the underlying UmaDB client connection. */
     close(): void;
+
+    /** Appends events to a stream, with optional Emmett concurrency check and UmaDB `trackingInfo`. */
+    appendToStream<EventType extends Event, EventPayloadType extends Event = EventType>(
+        streamName: string,
+        events: EventType[],
+        options?: UmaDbAppendToStreamOptions<EventType, EventPayloadType>,
+    ): Promise<AppendToStreamResult<UmaDbStreamVersion>>;
+
+    /** Subscribes to live events from UmaDB, deserializing each into an Emmett `ReadEvent`. */
+    subscribe<EventType extends Event = Event>(
+        options?: SubscribeOptions,
+    ): Promise<UmaDbEventStoreSubscription<EventType>>;
 
     /** Native DCB extension: folds all events matching an UmaDB `Query` and returns `lastKnownPosition`. */
     aggregateBoundary<State, EventType extends Event = Event>(
@@ -92,6 +122,7 @@ export interface UmaDbEventStore extends EventStore<UmaDbReadEventMetadata> {
             tags?: string[] | ((event: EventType) => string[]);
             boundary?: Query;
             after?: UmaDbStreamVersion | null;
+            trackingInfo?: TrackingInfoInput;
         },
     ): Promise<{ nextExpectedPosition: UmaDbStreamVersion }>;
 }
@@ -131,10 +162,6 @@ export function getUmaDbEventStore(
         };
     };
 
-    /**
-     * Fetches the current version (`position` of the latest event in the stream, or `0n` if empty)
-     * and whether the stream exists, using a single backwards `limit: 1` query.
-     */
     const getCurrentStreamState = async (
         streamName: string,
     ): Promise<{ currentVersion: UmaDbStreamVersion; streamExists: boolean }> => {
@@ -199,8 +226,6 @@ export function getUmaDbEventStore(
             events.push(deserializeUmaDbEvent<EventType>(seq, streamName));
         }
 
-        // If the caller read the full stream from the start without bounds, we already know
-        // the exact currentStreamVersion & streamExists without another round-trip.
         let currentStreamVersion: UmaDbStreamVersion;
         let streamExists: boolean;
 
@@ -281,7 +306,6 @@ export function getUmaDbEventStore(
             return undefined;
         }
 
-        // Specific bigint version:
         if (strictVersionCheck) {
             const { currentVersion } = await getCurrentStreamState(streamName);
             if (currentVersion !== expected) {
@@ -301,12 +325,13 @@ export function getUmaDbEventStore(
     >(
         streamName: string,
         events: EventType[],
-        appendOptions?: AppendToStreamOptions<UmaDbStreamVersion, EventType, EventPayloadType>,
+        appendOptions?: UmaDbAppendToStreamOptions<EventType, EventPayloadType>,
     ): Promise<AppendToStreamResult<UmaDbStreamVersion>> => {
         const expected = appendOptions?.expectedStreamVersion;
+        const trackingInfo = appendOptions?.trackingInfo;
         const condition = await buildAppendCondition(streamName, expected);
 
-        if (events.length === 0) {
+        if (events.length === 0 && !trackingInfo) {
             const { currentVersion } = await getCurrentStreamState(streamName);
             return {
                 nextExpectedStreamVersion: currentVersion,
@@ -322,11 +347,12 @@ export function getUmaDbEventStore(
         });
 
         try {
-            const commitPosition = await client.append(inputs, { condition });
+            const commitPosition = await client.append(inputs, { condition, trackingInfo });
             const createdNewStream =
-                expected === STREAM_DOES_NOT_EXIST ||
-                expected === UMA_DB_EMPTY_STREAM_VERSION ||
-                condition?.after === null;
+                events.length > 0 &&
+                (expected === STREAM_DOES_NOT_EXIST ||
+                    expected === UMA_DB_EMPTY_STREAM_VERSION ||
+                    condition?.after === null);
 
             return {
                 nextExpectedStreamVersion: commitPosition,
@@ -342,6 +368,38 @@ export function getUmaDbEventStore(
             }
             throw err;
         }
+    };
+
+    const subscribe = async <EventType extends Event = Event>(
+        subscribeOptions?: SubscribeOptions,
+    ): Promise<UmaDbEventStoreSubscription<EventType>> => {
+        const sub = await client.subscribe(subscribeOptions);
+
+        return {
+            async nextBatch() {
+                const batch = await sub.nextBatch();
+                return batch.map((seq) => deserializeUmaDbEvent<EventType>(seq));
+            },
+            async nextBatchTimeout(timeoutMs: number) {
+                const batch = await sub.nextBatchTimeout(timeoutMs);
+                return batch.map((seq) => deserializeUmaDbEvent<EventType>(seq));
+            },
+            cancel() {
+                sub.cancel();
+            },
+            async *[Symbol.asyncIterator]() {
+                try {
+                    for await (const seq of sub) {
+                        yield deserializeUmaDbEvent<EventType>(seq);
+                    }
+                } finally {
+                    sub.cancel();
+                }
+            },
+            async [Symbol.asyncDispose]() {
+                sub.cancel();
+            },
+        };
     };
 
     // --- Native DCB Extensions ---
@@ -374,6 +432,7 @@ export function getUmaDbEventStore(
             tags?: string[] | ((event: EventType) => string[]);
             boundary?: Query;
             after?: UmaDbStreamVersion | null;
+            trackingInfo?: TrackingInfoInput;
         },
     ): Promise<{ nextExpectedPosition: UmaDbStreamVersion }> => {
         const inputs = events.map((ev) => {
@@ -392,7 +451,10 @@ export function getUmaDbEventStore(
             : undefined;
 
         try {
-            const nextExpectedPosition = await client.append(inputs, { condition });
+            const nextExpectedPosition = await client.append(inputs, {
+                condition,
+                trackingInfo: boundaryOptions.trackingInfo,
+            });
             return { nextExpectedPosition };
         } catch (err) {
             if (err instanceof IntegrityError) {
@@ -418,11 +480,11 @@ export function getUmaDbEventStore(
         aggregateStream,
         appendToStream,
         streamExists,
+        subscribe,
         aggregateBoundary,
         appendToBoundary,
     };
 }
-
 
 /**
  * Convenience helper that connects a new UmaDB `Client` and wraps it in an Emmett `EventStore`.
