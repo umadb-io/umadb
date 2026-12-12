@@ -1,0 +1,45 @@
+{
+  "name": "@umadb/emmett",
+  "version": "0.1.0",
+  "description": "UmaDB EventStore adapter for Emmett with Dynamic Consistency Boundaries (DCB) support",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing.d.ts",
+      "import": "./dist/testing.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && vitest run"
+  },
+  "peerDependencies": {
+    "@event-driven-io/emmett": ">=0.40.0",
+    "umadb": "^0.8.6"
+  },
+  "devDependencies": {
+    "@event-driven-io/emmett": "^0.42.5",
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3",
+    "umadb": "^0.8.7",
+    "vitest": "^3.2.7"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "main": "index.js",
+  "keywords": [],
+  "author": "",
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

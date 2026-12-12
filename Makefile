@@ -62,6 +62,8 @@ UVX ?= uvx@$(UV_VERSION)
 .PHONY: build-umadb-ts
 .PHONY: serve-umadb-ts-with-node
 .PHONY: serve-umadb-ts-with-npx
+.PHONY: approve-umadb-emmett-esbuild
+.PHONY: build-and-test-umadb-emmett
 
 clean:
 	cargo clean
@@ -566,3 +568,12 @@ serve-umadb-ts-with-npx:
 
 serve-umadb-ts-with-node:
 	node ./umadb-ts/dist/cli.js
+
+approve-umadb-emmett-esbuild:
+	cd umadb-emmett && npm install-scripts approve esbuild
+
+build-and-test-umadb-emmett:
+	cd umadb-emmett && \
+	npm install && \
+	npm run build && \
+	npm test
