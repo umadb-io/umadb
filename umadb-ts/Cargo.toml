@@ -21,8 +21,8 @@ napi-derive = "3.8"
 tokio = { version = "1", features = ["full", "signal"] }
 uuid = { version = "1", features = ["v4"] }
 umadb-dcb = { path = "../umadb-dcb" }
-umadb-client = { path = "../umadb-client", version = "0.8.6" }
-umadb-server = { path = "../umadb-server", version = "0.8.6" }
+umadb-client = { path = "../umadb-client", version = "0.8.7" }
+umadb-server = { path = "../umadb-server", version = "0.8.7" }
 
 [build-dependencies]
 napi-build = "2.6"

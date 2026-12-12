@@ -1,6 +1,6 @@
 {
   "name": "umadb",
-  "version": "0.8.6",
+  "version": "0.8.7",
   "type": "module",
   "description": "TypeScript/Node.js client and embedded server for UmaDB Dynamic Consistency Boundaries event store",
   "license": "MIT OR Apache-2.0",

@@ -174,7 +174,7 @@ message ErrorResponse {
 message ServerInfoRequest {}
 
 message ServerInfoResponse {
-  // Crate/release version string from Cargo.toml, e.g. "0.8.6"
+  // Crate/release version string from Cargo.toml, e.g. "0.8.7"
   string version = 1;
 
   // Monotonically increasing wire protocol version within umadb.v1.
