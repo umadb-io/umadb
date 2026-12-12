@@ -41,5 +41,10 @@
   "author": "",
   "allowScripts": {
     "esbuild@0.28.2": true
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/umadb-io/umadb.git",
+    "directory": "umadb-emmett"
   }
 }

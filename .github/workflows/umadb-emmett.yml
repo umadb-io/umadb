@@ -1,0 +1,64 @@
+name: umadb-emmett
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'umadb-emmett/**'
+      - '.github/workflows/umadb-emmett.yml'
+    tags:
+      - 'emmett-v*'
+  pull_request:
+    paths:
+      - 'umadb-emmett/**'
+      - '.github/workflows/umadb-emmett.yml'
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: umadb-emmett
+    strategy:
+      matrix:
+        node-version: [20, 22]
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: npm
+          cache-dependency-path: umadb-emmett/package-lock.json
+
+      - run: npm ci
+      - run: npm test
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/emmett-v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: umadb-emmett
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: 'https://registry.npmjs.org'
+          cache: npm
+          cache-dependency-path: umadb-emmett/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+      - run: npm publish --provenance --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
