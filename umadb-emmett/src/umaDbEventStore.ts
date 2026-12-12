@@ -131,32 +131,6 @@ export function getUmaDbEventStore(
         };
     };
 
-    const deserializeEvent = <EventType extends Event>(
-        seq: SequencedEvent,
-        fallbackStreamName = '',
-    ): ReadEvent<EventType, UmaDbReadEventMetadata> => {
-        const data = JSON.parse(dec.decode(seq.event.data));
-        const rawUserMeta = seq.event.metadata[INTERNAL_META_KEY];
-        const userMeta = rawUserMeta
-            ? (JSON.parse(rawUserMeta) as Record<string, unknown>)
-            : undefined;
-        const streamName = seq.event.metadata[INTERNAL_STREAM_KEY] ?? fallbackStreamName;
-
-        const systemMeta: UmaDbReadEventMetadata = {
-            ...(userMeta ?? {}),
-            messageId: seq.event.uuid ?? String(seq.position),
-            streamName,
-            streamPosition: seq.position,
-            globalPosition: seq.position,
-        };
-
-        return {
-            type: seq.event.eventType,
-            data,
-            metadata: systemMeta,
-        } as unknown as ReadEvent<EventType, UmaDbReadEventMetadata>;
-    };
-
     /**
      * Fetches the current version (`position` of the latest event in the stream, or `0n` if empty)
      * and whether the stream exists, using a single backwards `limit: 1` query.
@@ -222,7 +196,7 @@ export function getUmaDbEventStore(
                 break;
             }
             lastSeenPosition = seq.position;
-            events.push(deserializeEvent<EventType>(seq, streamName));
+            events.push(deserializeUmaDbEvent<EventType>(seq, streamName));
         }
 
         // If the caller read the full stream from the start without bounds, we already know
@@ -382,7 +356,7 @@ export function getUmaDbEventStore(
 
             await using resp = await client.read({ query: boundary });
         for await (const seq of resp) {
-            state = evolve(state, deserializeEvent<EventType>(seq));
+            state = evolve(state, deserializeUmaDbEvent<EventType>(seq));
             eventsCount += 1n;
         }
         const lastKnownPosition = await resp.head();
@@ -449,6 +423,7 @@ export function getUmaDbEventStore(
     };
 }
 
+
 /**
  * Convenience helper that connects a new UmaDB `Client` and wraps it in an Emmett `EventStore`.
  */
@@ -461,3 +436,28 @@ export async function connectUmaDbEventStore(
     return getUmaDbEventStore(client, storeOptions);
 }
 
+export function deserializeUmaDbEvent<EventType extends Event>(
+    seq: SequencedEvent,
+    fallbackStreamName = '',
+): ReadEvent<EventType, UmaDbReadEventMetadata> {
+    const data = JSON.parse(dec.decode(seq.event.data));
+    const rawUserMeta = seq.event.metadata[INTERNAL_META_KEY];
+    const userMeta = rawUserMeta
+        ? (JSON.parse(rawUserMeta) as Record<string, unknown>)
+        : undefined;
+    const streamName = seq.event.metadata[INTERNAL_STREAM_KEY] ?? fallbackStreamName;
+
+    const systemMeta: UmaDbReadEventMetadata = {
+        ...(userMeta ?? {}),
+        messageId: seq.event.uuid ?? String(seq.position),
+        streamName,
+        streamPosition: seq.position,
+        globalPosition: seq.position,
+    };
+
+    return {
+        type: seq.event.eventType,
+        data,
+        metadata: systemMeta,
+    } as unknown as ReadEvent<EventType, UmaDbReadEventMetadata>;
+}

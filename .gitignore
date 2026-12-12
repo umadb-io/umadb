@@ -35,6 +35,11 @@ htmlcov/
 /umadb-ts/js/*.node
 /umadb-ts/js/native.js
 /umadb-ts/js/native.d.ts
+/umadb-emmett/node_modules/
+/umadb-emmett/dist/
+/umadb-emmett/js/*.node
+/umadb-emmett/js/native.js
+/umadb-emmett/js/native.d.ts
 
 # Claude Code local overrides and transient state
 .claude/*.local.json
