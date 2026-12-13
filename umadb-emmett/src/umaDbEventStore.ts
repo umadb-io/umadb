@@ -1,8 +1,8 @@
-import {randomUUID} from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
     type AggregateStreamOptions,
     type AggregateStreamResult,
-    AnyMessage,
+    type AnyMessage,
     type AppendToStreamOptions,
     type AppendToStreamResult,
     assertExpectedVersionMatchesCurrent,
@@ -11,14 +11,17 @@ import {
     type Event,
     type EventStore,
     type ExpectedStreamVersion,
-    ExpectedVersionConflictError, inMemoryCheckpointer,
-    Message,
-    MessageConsumer,
-    MessageConsumerOptions,
+    ExpectedVersionConflictError,
+    inMemoryCheckpointer,
+    type Message,
+    type MessageConsumer,
+    type MessageConsumerOptions,
     NO_CONCURRENCY_CHECK,
     parseBigIntProcessorCheckpoint,
-    projector, ProjectorOptions,
-    reactor, ReactorOptions,
+    projector,
+    type ProjectorOptions,
+    reactor,
+    type ReactorOptions,
     type ReadEvent,
     type ReadEventMetadataWithGlobalPosition,
     type ReadStreamOptions,
@@ -29,7 +32,8 @@ import {
     unsupportedWorkflowProcessor,
 } from '@event-driven-io/emmett';
 import {
-    type AppendCondition, CancelledByUserError,
+    type AppendCondition,
+    CancelledByUserError,
     Client,
     type ClientOptions,
     type EventInput,
@@ -43,6 +47,31 @@ import {
 export type UmaDbStreamVersion = bigint;
 
 export const UMA_DB_EMPTY_STREAM_VERSION: UmaDbStreamVersion = 0n;
+
+export const UMA_DB_INTERNAL = Symbol.for('@umadb/emmett:internal');
+
+export interface UmaDbPreparedAppend {
+    inputs: EventInput[];
+    condition?: AppendCondition;
+    conflictFallback?: () => Promise<never>;
+}
+
+export interface UmaDbStoreInternals {
+    prepareStreamAppend<EventType extends Event>(
+        streamName: string,
+        events: EventType[],
+        expectedStreamVersion?: ExpectedStreamVersion,
+    ): Promise<UmaDbPreparedAppend>;
+
+    prepareBoundaryAppend<EventType extends Event>(
+        events: EventType[],
+        options: {
+            tags?: string[] | ((event: EventType) => string[]);
+            boundary?: Query;
+            after?: UmaDbStreamVersion | null;
+        },
+    ): UmaDbPreparedAppend;
+}
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -102,6 +131,9 @@ export interface UmaDbEventStoreSubscription<EventType extends Event = Event>
 }
 
 export interface UmaDbEventStore extends EventStore<UmaDbReadEventMetadata> {
+    /** @internal */
+    readonly [UMA_DB_INTERNAL]: UmaDbStoreInternals;
+
     /** Underlying UmaDB client instance. */
     readonly client: Client;
 
@@ -330,6 +362,68 @@ export function getUmaDbEventStore(
         };
     };
 
+    const prepareStreamAppend = async <EventType extends Event>(
+        streamName: string,
+        events: EventType[],
+        expected?: ExpectedStreamVersion,
+    ): Promise<UmaDbPreparedAppend> => {
+        const condition = await buildAppendCondition(streamName, expected);
+        const baseTag = streamTag(streamName);
+        const inputs = events.map((ev) => {
+            const extraTags = options.extractTags ? options.extractTags(ev, streamName) : [];
+            const uniqueTags = Array.from(new Set([baseTag, ...extraTags]));
+            return serializeEvent(ev, uniqueTags, streamName);
+        });
+
+        return {
+            inputs,
+            condition,
+            conflictFallback: async () => {
+                const { currentVersion } = await getCurrentStreamState(streamName);
+                throw new ExpectedVersionConflictError(
+                    currentVersion,
+                    expected ?? NO_CONCURRENCY_CHECK,
+                );
+            },
+        };
+    };
+
+    const prepareBoundaryAppend = <EventType extends Event>(
+        events: EventType[],
+        boundaryOptions: {
+            tags?: string[] | ((event: EventType) => string[]);
+            boundary?: Query;
+            after?: UmaDbStreamVersion | null;
+        },
+    ): UmaDbPreparedAppend => {
+        const inputs = events.map((ev) => {
+            const tags =
+                typeof boundaryOptions.tags === 'function'
+                    ? boundaryOptions.tags(ev)
+                    : (boundaryOptions.tags ?? []);
+            return serializeEvent(ev, tags);
+        });
+
+        const condition: AppendCondition | undefined = boundaryOptions.boundary
+            ? {
+                failIfEventsMatch: boundaryOptions.boundary,
+                after: boundaryOptions.after ?? null,
+            }
+            : undefined;
+
+        return {
+            inputs,
+            condition,
+            conflictFallback: async () => {
+                const head = await client.head();
+                throw new ExpectedVersionConflictError(
+                    head ?? UMA_DB_EMPTY_STREAM_VERSION,
+                    boundaryOptions.after ?? UMA_DB_EMPTY_STREAM_VERSION,
+                );
+            },
+        };
+    };
+
     const appendToStream = async <
         EventType extends Event,
         EventPayloadType extends Event = EventType,
@@ -340,7 +434,11 @@ export function getUmaDbEventStore(
     ): Promise<AppendToStreamResult> => {
         const expected = appendOptions?.expectedStreamVersion;
         const trackingInfo = appendOptions?.trackingInfo;
-        const condition = await buildAppendCondition(streamName, expected);
+        const { inputs, condition, conflictFallback } = await prepareStreamAppend(
+            streamName,
+            events,
+            expected,
+        );
 
         if (events.length === 0 && !trackingInfo) {
             const { currentVersion } = await getCurrentStreamState(streamName);
@@ -349,13 +447,6 @@ export function getUmaDbEventStore(
                 createdNewStream: false,
             };
         }
-
-        const baseTag = streamTag(streamName);
-        const inputs = events.map((ev) => {
-            const extraTags = options.extractTags ? options.extractTags(ev, streamName) : [];
-            const uniqueTags = Array.from(new Set([baseTag, ...extraTags]));
-            return serializeEvent(ev, uniqueTags, streamName);
-        });
 
         try {
             const commitPosition = await client.append(inputs, { condition, trackingInfo });
@@ -370,12 +461,8 @@ export function getUmaDbEventStore(
                 createdNewStream,
             };
         } catch (err) {
-            if (err instanceof IntegrityError) {
-                const { currentVersion } = await getCurrentStreamState(streamName);
-                throw new ExpectedVersionConflictError(
-                    currentVersion,
-                    expected ?? NO_CONCURRENCY_CHECK,
-                );
+            if (err instanceof IntegrityError && conflictFallback) {
+                return await conflictFallback();
             }
             throw err;
         }
@@ -446,20 +533,10 @@ export function getUmaDbEventStore(
             trackingInfo?: TrackingInfoInput;
         },
     ): Promise<{ nextExpectedPosition: UmaDbStreamVersion }> => {
-        const inputs = events.map((ev) => {
-            const tags =
-                typeof boundaryOptions.tags === 'function'
-                    ? boundaryOptions.tags(ev)
-                    : (boundaryOptions.tags ?? []);
-            return serializeEvent(ev, tags);
-        });
-
-        const condition: AppendCondition | undefined = boundaryOptions.boundary
-            ? {
-                failIfEventsMatch: boundaryOptions.boundary,
-                after: boundaryOptions.after ?? null,
-            }
-            : undefined;
+        const { inputs, condition, conflictFallback } = prepareBoundaryAppend(
+            events,
+            boundaryOptions,
+        );
 
         try {
             const nextExpectedPosition = await client.append(inputs, {
@@ -468,12 +545,8 @@ export function getUmaDbEventStore(
             });
             return { nextExpectedPosition };
         } catch (err) {
-            if (err instanceof IntegrityError) {
-                const head = await client.head();
-                throw new ExpectedVersionConflictError(
-                    head ?? UMA_DB_EMPTY_STREAM_VERSION,
-                    boundaryOptions.after ?? UMA_DB_EMPTY_STREAM_VERSION,
-                );
+            if (err instanceof IntegrityError && conflictFallback) {
+                return await conflictFallback();
             }
             throw err;
         }
@@ -526,14 +599,14 @@ export function getUmaDbEventStore(
             ...consumerOptions,
             source,
             reactorFactory: (
-                opts: ReactorOptions<ConsumerMessageType, UmaDbReadEventMetadata>
+                opts: ReactorOptions<ConsumerMessageType, UmaDbReadEventMetadata>,
             ) =>
                 reactor({
                     checkpoints: inMemoryCheckpointer(),
                     ...opts,
                 }),
             projectorFactory: (
-                opts: ProjectorOptions<ConsumerMessageType & Event, UmaDbReadEventMetadata>
+                opts: ProjectorOptions<ConsumerMessageType & Event, UmaDbReadEventMetadata>,
             ) =>
                 projector({
                     checkpoints: inMemoryCheckpointer(),
@@ -544,6 +617,10 @@ export function getUmaDbEventStore(
     };
 
     return {
+        [UMA_DB_INTERNAL]: {
+            prepareStreamAppend,
+            prepareBoundaryAppend,
+        },
         client,
         close: () => client.close(),
         readStream,

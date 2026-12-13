@@ -1,11 +1,328 @@
-import type { Event, ReadEvent } from '@event-driven-io/emmett';
-import { CancelledByUserError, TimeoutError, type Query } from 'umadb';
-import type {
-    UmaDbEventStore,
-    UmaDbEventStoreSubscription,
-    UmaDbReadEventMetadata,
-    UmaDbStreamVersion,
+import {
+    type AnyMessage,
+    type AnyReadEventMetadata,
+    type BaseMessageProcessorOptions,
+    bigIntProcessorCheckpoint,
+    type Checkpointer,
+    type Event,
+    type ExpectedStreamVersion,
+    getCheckpoint,
+    IllegalStateError,
+    type Message,
+    type MessageHandlerContext,
+    type MessageProcessingScope,
+    type MessageProcessor,
+    parseBigIntProcessorCheckpoint,
+    reactor,
+    type ReadEvent,
+    type RecordedMessage,
+    type SingleRecordedMessageHandlerWithContext,
+    ValidationError,
+} from '@event-driven-io/emmett';
+import {
+    type AppendCondition,
+    CancelledByUserError,
+    type EventInput,
+    IntegrityError,
+    type Query,
+    TimeoutError,
+} from 'umadb';
+import {
+    UMA_DB_INTERNAL,
+    type UmaDbEventStore,
+    type UmaDbEventStoreSubscription,
+    type UmaDbReadEventMetadata,
+    type UmaDbStreamVersion,
 } from './umaDbEventStore.js';
+
+// ============================================================================
+// Emmett v1 consumer() integration: Atomic ProcessingScope, Checkpointer & Reactor
+// ============================================================================
+
+const BUFFER_SYMBOL = Symbol.for('@umadb/emmett:atomicBuffer');
+
+interface AtomicUnitOfWorkBuffer {
+    events: EventInput[];
+    condition?: AppendCondition;
+    conflictFallback?: () => Promise<never>;
+    committed: boolean;
+}
+
+export type UmaDbAtomicSession = {
+    /** The target downstream UmaDB EventStore (useful for reads/aggregations before deciding). */
+    readonly downstream: UmaDbEventStore;
+
+    /**
+     * Buffers events to a stream to be committed atomically with upstream `trackingInfo`
+     * when the current `eachMessage` scope completes.
+     */
+    appendToStream<EventType extends Event = Event>(
+        streamName: string,
+        events: EventType[],
+        options?: { expectedStreamVersion?: ExpectedStreamVersion },
+    ): Promise<void>;
+
+    /**
+     * Buffers events guarded by a DCB boundary to be committed atomically with upstream
+     * `trackingInfo` when the current `eachMessage` scope completes.
+     */
+    appendToBoundary<EventType extends Event = Event>(
+        events: EventType[],
+        options: {
+            tags?: string[] | ((event: EventType) => string[]);
+            boundary?: Query;
+            after?: UmaDbStreamVersion | null;
+        },
+    ): Promise<void>;
+
+    /** @internal */
+    readonly [BUFFER_SYMBOL]: AtomicUnitOfWorkBuffer;
+}
+
+export type UmaDbAtomicHandlerContext = MessageHandlerContext<
+    Record<never, never>,
+    UmaDbAtomicSession
+>;
+
+function extractUpstreamPosition<
+    MessageType extends AnyMessage,
+    MessageMetadataType extends AnyReadEventMetadata,
+>(message: RecordedMessage<MessageType, MessageMetadataType>): bigint {
+    const cp = getCheckpoint(message);
+    if (cp !== null) {
+        return parseBigIntProcessorCheckpoint(cp);
+    }
+    const meta = message.metadata as Record<string, unknown>;
+    if (typeof meta.globalPosition === 'string' && meta.globalPosition.length > 0) {
+        return BigInt(meta.globalPosition);
+    }
+    if (typeof meta.streamPosition === 'bigint') {
+        return meta.streamPosition;
+    }
+    throw new IllegalStateError(
+        'Upstream message does not carry a bigint-compatible checkpoint or globalPosition required for UmaDB TrackingInfo.',
+    );
+}
+
+/**
+ * Creates an Emmett `MessageProcessingScope` that attaches a per-message `UmaDbAtomicSession`
+ * buffer to `context.session` and verifies that buffered writes were flushed before returning.
+ */
+export function umaDbProcessingScope(
+    downstream: UmaDbEventStore,
+): MessageProcessingScope<UmaDbAtomicHandlerContext> {
+    const internals = downstream[UMA_DB_INTERNAL];
+
+    return async (handler, partialContext) => {
+        const buffer: AtomicUnitOfWorkBuffer = {
+            events: [],
+            condition: undefined,
+            conflictFallback: undefined,
+            committed: false,
+        };
+
+        const assertOpen = () => {
+            if (buffer.committed) {
+                throw new IllegalStateError(
+                    'Cannot append to UmaDbAtomicSession after its processingScope has already committed.',
+                );
+            }
+        };
+
+        const attachCondition = (
+            condition: AppendCondition | undefined,
+            conflictFallback: (() => Promise<never>) | undefined,
+        ) => {
+            if (!condition) return;
+            if (buffer.condition !== undefined) {
+                throw new IllegalStateError(
+                    'UmaDB atomic tracking supports at most one AppendCondition (expectedStreamVersion or DCB boundary) per upstream message. ' +
+                    'Drop concurrency checks on secondary writes or combine them into a single appendToBoundary call.',
+                );
+            }
+            buffer.condition = condition;
+            buffer.conflictFallback = conflictFallback;
+        };
+
+        const session: UmaDbAtomicSession = {
+            downstream,
+            [BUFFER_SYMBOL]: buffer,
+            async appendToStream(streamName, events, options) {
+                assertOpen();
+                const prepared = await internals.prepareStreamAppend(
+                    streamName,
+                    events,
+                    options?.expectedStreamVersion,
+                );
+                attachCondition(prepared.condition, prepared.conflictFallback);
+                buffer.events.push(...prepared.inputs);
+            },
+            async appendToBoundary(events, options) {
+                assertOpen();
+                const prepared = internals.prepareBoundaryAppend(events, options);
+                attachCondition(prepared.condition, prepared.conflictFallback);
+                buffer.events.push(...prepared.inputs);
+            },
+        };
+
+        const fullContext: UmaDbAtomicHandlerContext = {
+            ...partialContext,
+            session,
+        };
+
+        const result = await handler(fullContext);
+
+        // Guard against silent data loss if checkpoints were disabled or overridden
+        if (buffer.events.length > 0 && !buffer.committed) {
+            throw new IllegalStateError(
+                'Buffered downstream events in UmaDbAtomicSession were never flushed. Ensure umaDbCheckpointer is active (do not set checkpoints: "DISABLED").',
+            );
+        }
+
+        return result;
+    };
+}
+
+export interface UmaDbCheckpointerOptions {
+    downstream: UmaDbEventStore;
+    /**
+     * Upstream source identifier stored in UmaDB `TrackingInfo.source`.
+     * Defaults to the Emmett processor's `processorId`.
+     */
+    source?: string;
+}
+
+/**
+ * Emmett `Checkpointer` backed by UmaDB `TrackingInfo`.
+ *
+ * - Works standalone (e.g. for read-model projectors storing checkpoints in UmaDB via empty appends).
+ * - When paired with `umaDbProcessingScope`, flushes all buffered downstream events and
+ *   `TrackingInfo` in a single atomic `downstream.client.append(...)` RPC.
+ */
+export function umaDbCheckpointer<
+    MessageType extends AnyMessage = AnyMessage,
+    MessageMetadataType extends AnyReadEventMetadata = AnyReadEventMetadata,
+    HandlerContext extends Record<string, unknown> = UmaDbAtomicHandlerContext,
+>(
+    options: UmaDbCheckpointerOptions,
+): Checkpointer<MessageType, MessageMetadataType, HandlerContext> {
+    const { downstream } = options;
+
+    return {
+        async read({ processorId }) {
+            const trackingSource = options.source ?? processorId;
+            const saved = await downstream.client.getTrackingInfo(trackingSource);
+            return {
+                lastCheckpoint: saved !== null ? bigIntProcessorCheckpoint(saved) : null,
+            };
+        },
+
+        async store({ message, processorId }, context) {
+            const trackingSource = options.source ?? processorId;
+            const position = extractUpstreamPosition(message);
+            const newCheckpoint = bigIntProcessorCheckpoint(position);
+
+            const maybeSession = (context as { session?: Partial<UmaDbAtomicSession> } | undefined)
+                ?.session;
+            const buffer = maybeSession?.[BUFFER_SYMBOL];
+
+            if (buffer?.committed) {
+                throw new IllegalStateError(
+                    `UmaDB atomic buffer for processor "${processorId}" was already committed.`,
+                );
+            }
+
+            const eventsToCommit = buffer ? buffer.events : [];
+            const condition = buffer?.condition;
+
+            try {
+                await downstream.client.append(eventsToCommit, {
+                    condition,
+                    trackingInfo: {
+                        source: trackingSource,
+                        position,
+                    },
+                });
+                if (buffer) {
+                    buffer.committed = true;
+                }
+                return {
+                    success: true,
+                    newCheckpoint,
+                };
+            } catch (err) {
+                if (err instanceof IntegrityError) {
+                    const currentTracked = await downstream.client.getTrackingInfo(trackingSource);
+                    if (currentTracked !== null && currentTracked >= position) {
+                        if (buffer) {
+                            buffer.committed = true;
+                        }
+                        return {
+                            success: false,
+                            reason: currentTracked > position ? 'CURRENT_AHEAD' : 'IGNORED',
+                        };
+                    }
+                    if (buffer?.conflictFallback) {
+                        return await buffer.conflictFallback();
+                    }
+                }
+                throw err;
+            }
+        },
+    };
+}
+
+export type UmaDbAtomicReactorOptions<
+    MessageType extends AnyMessage = AnyMessage,
+    MessageMetadataType extends AnyReadEventMetadata = AnyReadEventMetadata,
+> = Omit<
+    BaseMessageProcessorOptions<MessageType, MessageMetadataType, UmaDbAtomicHandlerContext>,
+    'processingScope' | 'checkpoints'
+> & {
+    /** Target downstream UmaDB EventStore where output events + TrackingInfo commit atomically. */
+    downstream: UmaDbEventStore;
+    /** Optional `TrackingInfo.source` override (defaults to `processorId`). */
+    source?: string;
+    /** Single-message handler; receives `context.session` (`UmaDbAtomicSession`). */
+    eachMessage: SingleRecordedMessageHandlerWithContext<
+        MessageType,
+        MessageMetadataType,
+        UmaDbAtomicHandlerContext
+    >;
+    /** Disallowed: UmaDB atomic downstream commits require 1:1 per-message scopes. */
+    eachBatch?: never;
+};
+
+/**
+ * Creates a standard Emmett v1 `MessageProcessor` pre-wired with `umaDbProcessingScope`
+ * and `umaDbCheckpointer` for atomic downstream UmaDB event processing.
+ *
+ * Works with ANY Emmett v1 `consumer()` (UmaDB upstream, InMemory upstream, SQL upstream, etc.).
+ */
+export function umaDbAtomicReactor<
+    MessageType extends Message = AnyMessage,
+    MessageMetadataType extends AnyReadEventMetadata = AnyReadEventMetadata,
+>(
+    options: UmaDbAtomicReactorOptions<MessageType, MessageMetadataType>,
+): MessageProcessor<MessageType, MessageMetadataType, UmaDbAtomicHandlerContext> {
+    if ('eachBatch' in options && options.eachBatch !== undefined) {
+        throw new ValidationError(
+            `umaDbAtomicReactor ("${options.processorId}") supports eachMessage only; eachBatch is not supported for atomic UmaDB TrackingInfo commits.`,
+        );
+    }
+
+    const { downstream, source, ...reactorOpts } = options;
+
+    return reactor<MessageType, MessageMetadataType, UmaDbAtomicHandlerContext>({
+        ...reactorOpts,
+        processingScope: umaDbProcessingScope(downstream),
+        checkpoints: umaDbCheckpointer({ downstream, source }),
+    });
+}
+
+// ============================================================================
+// Standalone UmaDB Consumer (DCB query filtering + umaDbProjector / umaDbPolicy)
+// ============================================================================
 
 export type UmaDbConsumerStartFrom = 'start' | 'end' | UmaDbStreamVersion;
 

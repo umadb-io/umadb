@@ -1,13 +1,14 @@
 # @umadb/emmett
 
-[UmaDB](https://umadb.io/) `EventStore` adapter and live event consumer for [Emmett](https://event-driven-io.github.io/emmett/) (`@event-driven-io/emmett`), with native support for Dynamic Consistency Boundaries (DCB).
+[UmaDB](https://umadb.io/) `EventStore` adapter and live event consumer for [Emmett](https://event-driven-io.github.io/emmett/) (`@event-driven-io/emmett`), with native support for Dynamic Consistency Boundaries (DCB) and atomic exactly-once downstream event processing.
 
 Requires Node.js >= 20.
 
 ## Features
 
-- **Drop-in Emmett `EventStore`:** Full support for `readStream`, `aggregateStream`, `appendToStream`, `streamExists`, `CommandHandler`, and all Emmett optimistic concurrency modes (`STREAM_DOES_NOT_EXIST`, `STREAM_EXISTS`, `NO_CONCURRENCY_CHECK`, and exact `bigint` versions).
-- **Subscriptions, Projectors & Atomic Policies:** Direct `eventStore.subscribe()` returning deserialized Emmett `ReadEvent`s, plus `umaDbEventStoreConsumer` with `projector()`, `policy()`, and custom `processor()` support—enabling both read-model projections and atomic exactly-once upstream-to-downstream event processing via UmaDB `TrackingInfo`.
+- **Drop-in Emmett v1 `EventStore`:** Full support for `readStream`, `aggregateStream`, `appendToStream`, `streamExists`, `consumer()`, `CommandHandler`, and all Emmett optimistic concurrency modes (`STREAM_DOES_NOT_EXIST`, `STREAM_EXISTS`, `NO_CONCURRENCY_CHECK`, and exact `bigint` versions).
+- **Emmett v1 `consumer()` & Atomic Downstream Reactors:** Native `eventStore.consumer()` (`whenStarted`, `whenCaughtUp`, `startFrom: 'END'`) plus `umaDbAtomicReactor`, `umaDbProcessingScope`, and `umaDbCheckpointer`—enabling atomic downstream UmaDB appends + `TrackingInfo` checkpointing from *any* Emmett v1 upstream consumer.
+- **DCB-Filtered Subscriptions, Projectors & Policies:** Direct `eventStore.subscribe()` returning deserialized Emmett `ReadEvent`s, plus `umaDbEventStoreConsumer` with server-side DCB `query` filtering for `projector()`, `policy()`, and custom `processor()` pipelines.
 - **Native DCB Extensions:** Graduate from single-stream aggregates to multi-entity Dynamic Consistency Boundaries on the same store using `extractTags`, `aggregateBoundary()`, and `appendToBoundary()`.
 - **Zero-Docker Testing:** `@umadb/emmett/testing` provides `withUmaDbEventStore()` backed by UmaDB's embedded Rust server for fast, isolated integration tests.
 
@@ -90,7 +91,7 @@ If you already manage an UmaDB `Client` instance, pass it directly to `getUmaDbE
 ## How Emmett Streams Map to UmaDB
 
 - **Stream names → tags:** Each Emmett `streamName` (e.g. `'cart-123'`) is stored as an UmaDB tag (`stream:cart-123` by default, configurable via `streamTagPrefix`).
-- **Stream versions → global positions (`bigint`):** Each event's `streamPosition` and `globalPosition` use UmaDB's 64-bit sequence position (`bigint`), with `0n` (`UMA_DB_EMPTY_STREAM_VERSION`) representing an empty stream.
+- **Stream versions → global positions (`bigint`):** Each event's `streamPosition` and `globalPosition` use UmaDB's 64-bit sequence position (`bigint`), with `0n` (`UMA_DB_EMPTY_STREAM_VERSION`) representing an empty stream. Every deserialized event also carries `metadata.checkpoint` formatted via Emmett's `bigIntProcessorCheckpoint`.
 - **Optimistic concurrency:** `appendToStream` enforces Emmett's `expectedStreamVersion` using UmaDB's atomic `AppendCondition` and translates `IntegrityError` into Emmett's `ExpectedVersionConflictError`.
 
 ### Store Options (`UmaDbEventStoreOptions`)
@@ -101,29 +102,144 @@ If you already manage an UmaDB `Client` instance, pass it directly to `getUmaDbE
 | `extractTags` | `(event, streamName) => string[]` | `undefined` | Optional hook to attach additional DCB tags to events written via `appendToStream`. |
 | `strictVersionCheck` | `boolean` | `true` | Verifies exact stream version equality before appending (catches caller-supplied versions ahead of the stream head). Set to `false` for single-RPC appends when versions always come from `readStream` / `aggregateStream`. |
 
-## Subscriptions & Consumers
+## Event Processing with Emmett v1 `consumer()`
+
+`@umadb/emmett` integrates natively with Emmett v1's `MessageConsumer` architecture, supporting three core event-processing topologies:
+
+### Scenario 1: Upstream UmaDB → External Read Models or Side Effects
+
+Call `eventStore.consumer()` to run standard Emmett `reactor` and `projector` instances with full lifecycle coordination (`whenStarted()`, `whenCaughtUp()`, `startFrom: 'END'`). Use `inMemoryCheckpointer()` for ephemeral processors, an external database checkpointer (e.g. SQL) for transactional projections, or `umaDbCheckpointer({ downstream: eventStore })` to store checkpoints in UmaDB's `TrackingInfo`:
+
+```typescript
+import { reactor } from '@event-driven-io/emmett';
+import { umaDbCheckpointer } from '@umadb/emmett';
+
+const consumer = eventStore.consumer<ShoppingCartEvent>();
+
+consumer.reactor(
+    reactor<ShoppingCartEvent>({
+        processorId: 'cart-notifications',
+        checkpoints: umaDbCheckpointer({ downstream: eventStore }),
+        eachMessage: async (event) => {
+            if (event.type === 'ShoppingCartConfirmed') {
+                await notifyCustomer(event.metadata.streamName, event.data.confirmedAt);
+            }
+        },
+    }),
+);
+
+const running = consumer.start();
+await consumer.whenStarted();
+await consumer.whenCaughtUp({ timeout: 5000 });
+
+await consumer.stop();
+await running;
+```
+
+### Scenario 2: Any Emmett Upstream → Atomic Downstream UmaDB
+
+Use `umaDbAtomicReactor` with **any** Emmett v1 `consumer()` (such as an SQL event store, `getInMemoryEventStore()`, or a custom `MessageSource` carrying bigint-compatible checkpoints/positions).
+
+For each upstream message, `umaDbAtomicReactor` provides a buffered `session` (`UmaDbAtomicSession`) on `context.session`. All events buffered via `session.appendToStream(...)` or `session.appendToBoundary(...)` are flushed together with the upstream message's `TrackingInfo` position in a **single atomic UmaDB `append` RPC** (and skipped/no-op messages still advance `TrackingInfo` atomically):
+
+```typescript
+import { getInMemoryEventStore, STREAM_DOES_NOT_EXIST, type Event } from '@event-driven-io/emmett';
+import { umaDbAtomicReactor } from '@umadb/emmett';
+
+type BillingEvent = Event<'InvoiceIssued', { cartId: string; confirmedAt: string }>;
+
+const upstream = getInMemoryEventStore();
+const consumer = upstream.consumer<ShoppingCartEvent>();
+
+consumer.reactor(
+    umaDbAtomicReactor<ShoppingCartEvent>({
+        processorId: 'inmem-to-umadb-billing',
+        source: 'carts-upstream',
+        downstream: downstreamUmaDbStore,
+        eachMessage: async (event, { session }) => {
+            if (event.type === 'ShoppingCartConfirmed') {
+                const cartId = String(event.metadata.streamName);
+                await session.appendToStream<BillingEvent>(
+                    `invoice-${cartId}`,
+                    [{ type: 'InvoiceIssued', data: { cartId, confirmedAt: event.data.confirmedAt } }],
+                    { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                );
+            }
+        },
+    }),
+);
+```
+
+### Scenario 3: Upstream UmaDB → Atomic Downstream UmaDB
+
+Combine `upstream.consumer()` with `umaDbAtomicReactor({ downstream, ... })` (where `downstream` can be a separate UmaDB instance or the same store). On restart, `umaDbCheckpointer` automatically reads `downstream.client.getTrackingInfo(source)` so processing resumes strictly after the last atomically committed upstream event:
+
+```typescript
+import { STREAM_DOES_NOT_EXIST } from '@event-driven-io/emmett';
+import { umaDbAtomicReactor } from '@umadb/emmett';
+
+const consumer = upstream.consumer<ShoppingCartEvent>();
+
+consumer.reactor(
+    umaDbAtomicReactor<ShoppingCartEvent>({
+        processorId: 'umadb-to-umadb-billing',
+        source: 'carts-v1',
+        downstream,
+        eachMessage: async (event, { session }) => {
+            if (event.type === 'ShoppingCartConfirmed') {
+                const cartId = event.metadata.streamName;
+                await session.appendToStream<BillingEvent>(
+                    `invoice-${cartId}`,
+                    [{ type: 'InvoiceIssued', data: { cartId, confirmedAt: event.data.confirmedAt } }],
+                    { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                );
+            }
+        },
+    }),
+);
+```
+
+> **Atomic Session Safeguards:**
+> - **1:1 per-message scope (`eachMessage` only):** `umaDbAtomicReactor` enforces `eachMessage` (disallowing `eachBatch`) so every atomic UmaDB commit corresponds unambiguously to a single upstream checkpoint position.
+> - **Single `AppendCondition` per commit:** UmaDB supports at most one `AppendCondition` (`expectedStreamVersion` or DCB `boundary`) per atomic `append`. Unconditional writes in the same scope merge into the same atomic commit; attaching a second concurrency condition throws an `IllegalStateError` immediately.
+> - **Guaranteed flush check:** `umaDbProcessingScope` verifies that buffered events were committed by `umaDbCheckpointer` before returning, preventing silent data loss if checkpoints are disabled.
+
+### Atomic Reactor Options (`UmaDbAtomicReactorOptions`)
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `processorId` | `string` | *(required)* | Unique Emmett processor ID. |
+| `downstream` | `UmaDbEventStore` | *(required)* | Target downstream UmaDB store where buffered events and `TrackingInfo` commit atomically. |
+| `source` | `string` | `processorId` | Upstream source identifier stored in UmaDB `TrackingInfo.source`. |
+| `startFrom` | `'BEGINNING' \| 'END' \| { lastCheckpoint: string }` | `'BEGINNING'` | Fallback starting position when no `TrackingInfo` exists on `downstream` yet. |
+| `eachMessage` | `(event, context) => Promise<...>` | *(required)* | Per-message handler receiving `{ session }` (`UmaDbAtomicSession` with `downstream`, `appendToStream`, and `appendToBoundary`). |
+| `stopAfter` | `(event) => boolean` | `undefined` | Optional Emmett predicate to stop the processor once a matching message is processed. |
+
+Low-level building blocks `umaDbProcessingScope(downstream)` and `umaDbCheckpointer({ downstream, source })` are also exported if you are wiring custom Emmett processors directly.
+
+## Direct Subscriptions & Standalone UmaDB Consumer
 
 ### Direct Subscriptions
 
-Use `eventStore.subscribe()` to stream live deserialized Emmett `ReadEvent`s directly (each carrying `metadata.globalPosition` and `metadata.streamName`):
+Use `eventStore.subscribe()` to stream live deserialized Emmett `ReadEvent`s directly (with server-side UmaDB DCB `query` filtering):
 
 ```typescript
 await using sub = await eventStore.subscribe<ShoppingCartEvent>({
-  query: { items: [{ types: ['ProductItemAdded'] }] },
+    query: { items: [{ types: ['ProductItemAdded'] }] },
 });
 
 for await (const event of sub) {
-  console.log(event.metadata.globalPosition, event.metadata.streamName, event.data);
-  break;
+    console.log(event.metadata.globalPosition, event.metadata.streamName, event.data);
+    break;
 }
 ```
 
-### Consumer, Projectors & Atomic Policies
+### Standalone DCB-Filtered Consumer (`umaDbEventStoreConsumer`)
 
-Following Emmett's **Consumer / Processor** separation, `umaDbEventStoreConsumer` handles event delivery from an upstream `UmaDbEventStore`, while each processor owns its own checkpointing:
+When you want per-processor server-side DCB `query` filtering on upstream UmaDB subscriptions, `umaDbEventStoreConsumer` provides a lightweight UmaDB-native runner with `projector()`, `policy()`, and custom `processor()` registration:
 
-- **`projector()` (`umaDbProjector`)** — for read models or side effects. Optionally stores checkpoints in `checkpointStore` (defaults to the upstream `eventStore`), or set `storeCheckpoints: false` if your read model manages its own checkpoints.
-- **`policy()` (`umaDbPolicy`)** — for UmaDB's **atomic exactly-once** event processing. Reads its checkpoint from `downstream.client.getTrackingInfo(source)` and atomically appends newly generated events *alongside* `trackingInfo` into `downstream` (which can be a separate UmaDB instance or the same one).
+- **`projector()` (`umaDbProjector`)** — for read models or side effects, with automatic `TrackingInfo` checkpointing on `checkpointStore` (defaults to upstream `eventStore`).
+- **`policy()` (`umaDbPolicy`)** — declarative atomic exactly-once upstream-to-downstream event policy returning `{ streamName, events }` or `{ events, tags, boundary, after }`.
 - **`processor()`** — register any custom `UmaDbEventProcessor` implementing `start()` and `handle()`.
 
 ```typescript
@@ -131,7 +247,7 @@ import { umaDbEventStoreConsumer } from '@umadb/emmett';
 
 const consumer = umaDbEventStoreConsumer({ eventStore: upstream });
 
-// 1. Read-model projection
+// 1. Server-filtered read-model projection
 consumer.projector<ShoppingCartEvent>({
     processorId: 'cart-totals',
     query: { items: [{ types: ['ProductItemAdded'] }] },
@@ -147,18 +263,26 @@ consumer.projector<ShoppingCartEvent>({
 consumer.policy<ShoppingCartEvent, BillingEvent>({
     processorId: 'billing-policy',
     source: 'carts-upstream',
+    query: { items: [{ types: ['ShoppingCartConfirmed'] }] },
     downstream,
     handle: (event) => {
         if (event.type === 'ShoppingCartConfirmed') {
             return {
                 streamName: `invoice-${event.metadata.streamName}`,
-                events: [{ type: 'InvoiceIssued', data: { cartId: event.metadata.streamName } }],
+                events: [
+                    {
+                        type: 'InvoiceIssued',
+                        data: {
+                            cartId: event.metadata.streamName,
+                            confirmedAt: event.data.confirmedAt,
+                        },
+                    },
+                ],
             };
         }
     },
 });
 
-// Start processing in the background
 const running = consumer.start();
 
 // Later, shut down gracefully (or use `await using consumer = ...`)
@@ -166,7 +290,7 @@ await consumer.stop();
 await running;
 ```
 
-You can also pass `trackingInfo` directly to `appendToStream()` or `appendToBoundary()` when sinking events from any external upstream source into UmaDB.
+You can also pass `trackingInfo` directly to `eventStore.appendToStream()` or `eventStore.appendToBoundary()` when writing custom ingestion pipelines.
 
 ### Projector Options (`UmaDbProjectorOptions`)
 
@@ -191,7 +315,6 @@ You can also pass `trackingInfo` directly to `appendToStream()` or `appendToBoun
 | `downstream` | `UmaDbEventStore` | upstream `eventStore` | Downstream UmaDB store where generated events and `TrackingInfo` are committed atomically. |
 | `handle` | `(event, ctx) => PolicyOutput \| Promise<PolicyOutput>` | *(required)* | Returns `{ streamName, events }` or `{ events, tags, boundary, after }` to append atomically (or `void`/`null` to advance the checkpoint without writing events). |
 
-
 ## Dynamic Consistency Boundaries (DCB)
 
 Use `extractTags` alongside `aggregateBoundary()` and `appendToBoundary()` to enforce invariants across multiple entities without being limited to a single stream:
@@ -200,22 +323,22 @@ Use `extractTags` alongside `aggregateBoundary()` and `appendToBoundary()` to en
 const boundary = { items: [{ tags: ['course:101'] }] };
 
 const { state, lastKnownPosition } = await eventStore.aggregateBoundary(boundary, {
-  initialState: () => ({ capacity: 0, enrolled: 0 }),
-  evolve: (s, ev) => {
-    if (ev.type === 'CourseCreated') return { ...s, capacity: ev.data.capacity };
-    return { ...s, enrolled: s.enrolled + 1 };
-  },
+    initialState: () => ({ capacity: 0, enrolled: 0 }),
+    evolve: (s, ev) => {
+        if (ev.type === 'CourseCreated') return { ...s, capacity: ev.data.capacity };
+        return { ...s, enrolled: s.enrolled + 1 };
+    },
 });
 
 if (state.enrolled < state.capacity) {
-  await eventStore.appendToBoundary(
-    [{ type: 'StudentEnrolled', data: { courseId: '101', studentId: 's-1' } }],
-    {
-      tags: ['course:101', 'student:s-1'],
-      boundary,
-      after: lastKnownPosition,
-    },
-  );
+    await eventStore.appendToBoundary(
+        [{ type: 'StudentEnrolled', data: { courseId: '101', studentId: 's-1' } }],
+        {
+            tags: ['course:101', 'student:s-1'],
+            boundary,
+            after: lastKnownPosition,
+        },
+    );
 }
 ```
 
@@ -228,16 +351,16 @@ import { describe, expect, it } from 'vitest';
 import { withUmaDbEventStore } from '@umadb/emmett/testing';
 
 describe('ShoppingCart', () => {
-  it('appends and reads events', async () => {
-    await withUmaDbEventStore(async (eventStore) => {
-      await eventStore.appendToStream('cart-1', [
-        { type: 'ProductItemAdded', data: { productId: 'shoes', quantity: 1 } },
-      ]);
+    it('appends and reads events', async () => {
+        await withUmaDbEventStore(async (eventStore) => {
+            await eventStore.appendToStream('cart-1', [
+                { type: 'ProductItemAdded', data: { productId: 'shoes', quantity: 1 } },
+            ]);
 
-      const { events } = await eventStore.readStream('cart-1');
-      expect(events).toHaveLength(1);
+            const { events } = await eventStore.readStream('cart-1');
+            expect(events).toHaveLength(1);
+        });
     });
-  });
 });
 ```
 

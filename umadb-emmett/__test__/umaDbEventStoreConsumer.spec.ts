@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
     reactor,
-    type Event, inMemoryCheckpointer,
+    type Event, inMemoryCheckpointer, IllegalStateError, STREAM_DOES_NOT_EXIST, getInMemoryEventStore,
 } from '@event-driven-io/emmett';
-import { umaDbEventStoreConsumer } from '../dist/index.js';
+import { umaDbAtomicReactor, umaDbEventStoreConsumer } from '../dist/index.js';
 import { withUmaDbEventStore } from '../dist/testing.js';
-
 type CartEvent =
     | Event<'ItemAdded', { productId: string; quantity: number }>
     | Event<'CartCheckedOut', { cartId: string; total: number }>;
@@ -259,6 +258,167 @@ describe('eventStore.consumer() (Emmett v1 contract)', () => {
             }
 
             expect(seen).toEqual(['new-item']);
+        });
+    });
+});
+
+describe('umaDbAtomicReactor (Emmett v1 consumer integration)', () => {
+    it('Scenario 2: consumes from a non-UmaDB upstream (InMemoryEventStore) and commits atomically to downstream UmaDB', async () => {
+        const upstream = getInMemoryEventStore();
+
+        await withUmaDbEventStore(async (downstream) => {
+            await upstream.appendToStream<CartEvent>('cart-1', [
+                { type: 'ItemAdded', data: { productId: 'shoes', quantity: 1 } },
+                { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 120 } },
+            ]);
+
+            const consumer = upstream.consumer<CartEvent>();
+            consumer.reactor(
+                umaDbAtomicReactor<CartEvent>({
+                    processorId: 'inmem-to-umadb-billing',
+                    source: 'inmem-carts',
+                    downstream,
+                    eachMessage: async (ev, { session }) => {
+                        if (ev.type === 'CartCheckedOut') {
+                            await session.appendToStream<BillingEvent>(
+                                `invoice-${ev.data.cartId}`,
+                                [
+                                    {
+                                        type: 'InvoiceIssued',
+                                        data: { cartId: ev.data.cartId, amount: ev.data.total },
+                                    },
+                                ],
+                                { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                            );
+                        }
+                    },
+                }),
+            );
+
+            const running = consumer.start();
+            try {
+                await consumer.whenStarted();
+                await consumer.whenCaughtUp({ timeout: 2000 });
+            } finally {
+                await consumer.stop();
+                await running;
+            }
+
+            // Both the skipped event (1) and checkout event (2) advanced TrackingInfo on downstream UmaDB
+            expect(await downstream.client.getTrackingInfo('inmem-carts')).toBe(2n);
+            const invoice = await downstream.readStream<BillingEvent>('invoice-cart-1');
+            expect(invoice.events).toHaveLength(1);
+            expect(invoice.events[0].data).toEqual({ cartId: 'cart-1', amount: 120 });
+        });
+    });
+
+    it('Scenario 3: consumes from upstream UmaDB into downstream UmaDB and resumes from TrackingInfo on restart', async () => {
+        await withUmaDbEventStore(async (upstream) => {
+            await withUmaDbEventStore(async (downstream) => {
+                await upstream.appendToStream<CartEvent>('cart-1', [
+                    { type: 'ItemAdded', data: { productId: 'shoes', quantity: 1 } },
+                    { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 99 } },
+                ]);
+
+                const makeProcessorWithDownstreamUmadb = () =>
+                    umaDbAtomicReactor<CartEvent>({
+                        processorId: 'umadb-to-umadb-billing',
+                        source: 'carts-v1',
+                        downstream,
+                        eachMessage: async (ev, { session }) => {
+                            if (ev.type === 'CartCheckedOut') {
+                                await session.appendToStream<BillingEvent>(
+                                    `invoice-${ev.data.cartId}`,
+                                    [
+                                        {
+                                            type: 'InvoiceIssued',
+                                            data: { cartId: ev.data.cartId, amount: ev.data.total },
+                                        },
+                                    ],
+                                    { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                                );
+                            }
+                        },
+                    });
+
+                // Run 1
+                const c1 = upstream.consumer<CartEvent>();
+                c1.reactor(makeProcessorWithDownstreamUmadb());
+                const r1 = c1.start();
+                try {
+                    await c1.whenCaughtUp({ timeout: 2000 });
+                } finally {
+                    await c1.stop();
+                    await r1;
+                }
+                expect(await downstream.client.getTrackingInfo('carts-v1')).toBe(2n);
+
+                // Append while consumer is offline
+                await upstream.appendToStream<CartEvent>('cart-2', [
+                    { type: 'CartCheckedOut', data: { cartId: 'cart-2', total: 250 } },
+                ]);
+
+                // Run 2: resumes from 2n via umaDbCheckpointer.read() — would fail STREAM_DOES_NOT_EXIST if cart-1 re-ran!
+                const c2 = upstream.consumer<CartEvent>();
+                c2.reactor(makeProcessorWithDownstreamUmadb());
+                const r2 = c2.start();
+                try {
+                    await c2.whenCaughtUp({ timeout: 2000 });
+                } finally {
+                    await c2.stop();
+                    await r2;
+                }
+
+                expect(await downstream.client.getTrackingInfo('carts-v1')).toBe(3n);
+                expect((await downstream.readStream<BillingEvent>('invoice-cart-2')).events[0].data)
+                    .toEqual({ cartId: 'cart-2', amount: 250 });
+            });
+        });
+    });
+
+    it('rejects multiple AppendConditions within a single message scope with IllegalStateError', async () => {
+        await withUmaDbEventStore(async (eventStore) => {
+            let caughtError: unknown;
+
+            await eventStore.appendToStream<CartEvent>('cart-1', [
+                { type: 'CartCheckedOut', data: { cartId: 'cart-1', total: 50 } },
+            ]);
+
+            const consumer = eventStore.consumer<CartEvent>();
+            consumer.reactor(
+                umaDbAtomicReactor<CartEvent>({
+                    processorId: 'misbehaving-reactor',
+                    downstream: eventStore,
+                    eachMessage: async (_ev, { session }) => {
+                        try {
+                            await session.appendToStream(
+                                'stream-a',
+                                [{ type: 'InvoiceIssued', data: { cartId: '1', amount: 50 } }],
+                                { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                            );
+                            // Second concurrency condition in the same scope must throw immediately
+                            await session.appendToStream(
+                                'stream-b',
+                                [{ type: 'InvoiceIssued', data: { cartId: '1', amount: 50 } }],
+                                { expectedStreamVersion: STREAM_DOES_NOT_EXIST },
+                            );
+                        } catch (err) {
+                            caughtError = err;
+                            throw err;
+                        }
+                    },
+                }),
+            );
+
+            const running = consumer.start();
+            try {
+                await waitFor(() => caughtError !== undefined);
+            } finally {
+                await consumer.stop();
+                await running.catch(() => undefined);
+            }
+
+            expect(caughtError).toBeInstanceOf(IllegalStateError);
         });
     });
 });
