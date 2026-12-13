@@ -33,6 +33,9 @@
     "umadb": "^0.8.7",
     "vitest": "^5.1.2"
   },
+  "overrides": {
+    "uuid": "^14.0.0"
+  },
   "engines": {
     "node": ">=20"
   },
