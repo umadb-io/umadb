@@ -233,6 +233,7 @@ describe('UmaDbEventStore (Emmett contract)', () => {
             const res1 = await handle(eventStore, 'cart-1', () => ({
                 type: 'ProductItemAdded',
                 data: { productId: 'shoes', quantity: 2 },
+                metadata: {},
             }));
             expect(res1.nextExpectedStreamVersion).toBe(1n);
 
@@ -240,6 +241,7 @@ describe('UmaDbEventStore (Emmett contract)', () => {
             await handle(eventStore, 'cart-2', () => ({
                 type: 'ProductItemAdded',
                 data: { productId: 'hat', quantity: 1 },
+                metadata: {},
             }));
 
             const res3 = await handle(eventStore, 'cart-1', (state) => {
@@ -247,6 +249,7 @@ describe('UmaDbEventStore (Emmett contract)', () => {
                 return {
                     type: 'ProductItemAdded',
                     data: { productId: 'socks', quantity: 3 },
+                    metadata: {},
                 };
             });
             expect(res3.nextExpectedStreamVersion).toBe(3n);
