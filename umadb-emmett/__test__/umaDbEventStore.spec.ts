@@ -223,7 +223,7 @@ describe('UmaDbEventStore (Emmett contract)', () => {
             expect(events[0].metadata.userId).toBe('user-7');
             expect(events[0].metadata.streamName).toBe('cart-42');
             expect(events[0].metadata.streamPosition).toBe(1n);
-            expect(events[0].metadata.globalPosition).toBe(1n);
+            expect(events[0].metadata.globalPosition).toBe('1');
             expect(events[0].metadata.messageId).toBeTruthy();
         });
     });

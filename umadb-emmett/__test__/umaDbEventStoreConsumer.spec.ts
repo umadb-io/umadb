@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { Event } from '@event-driven-io/emmett';
+import {
+    reactor,
+    type Event, inMemoryCheckpointer,
+} from '@event-driven-io/emmett';
 import { umaDbEventStoreConsumer } from '../dist/index.js';
 import { withUmaDbEventStore } from '../dist/testing.js';
 
@@ -31,7 +34,7 @@ describe('umaDbEventStore.subscribe & umaDbEventStoreConsumer', () => {
                 expect(ev.type).toBe('ItemAdded');
                 expect(ev.data).toEqual({ productId: 'shoes', quantity: 2 });
                 expect(ev.metadata.streamName).toBe('cart-1');
-                expect(ev.metadata.globalPosition).toBe(1n);
+                expect(ev.metadata.globalPosition).toBe('1');
                 break;
             }
         });
@@ -174,6 +177,88 @@ describe('umaDbEventStore.subscribe & umaDbEventStoreConsumer', () => {
             await running;
 
             expect(checkouts).toEqual([100, 250]);
+        });
+    });
+});
+
+describe('eventStore.consumer() (Emmett v1 contract)', () => {
+    it('processes historical and live events via reactor and whenCaughtUp()', async () => {
+        await withUmaDbEventStore(async (eventStore) => {
+            const seen: string[] = [];
+
+            await eventStore.appendToStream<CartEvent>('cart-1', [
+                { type: 'ItemAdded', data: { productId: 'shoes', quantity: 1 } },
+            ]);
+
+            const consumer = eventStore.consumer<CartEvent>();
+            consumer.reactor(
+                reactor<CartEvent>({
+                    processorId: 'cart-reactor',
+                    checkpoints: inMemoryCheckpointer(),
+                    eachMessage: (ev) => {
+                        if (ev.type === 'ItemAdded') {
+                            seen.push(ev.data.productId);
+                        }
+                    },
+                }),
+            );
+
+            const running = consumer.start();
+            try {
+                await consumer.whenStarted();
+
+                await eventStore.appendToStream<CartEvent>('cart-2', [
+                    { type: 'ItemAdded', data: { productId: 'hat', quantity: 2 } },
+                ]);
+
+                await consumer.whenCaughtUp({ timeout: 2000 });
+            } finally {
+                await consumer.stop();
+                await running;
+            }
+
+            expect(consumer.isRunning).toBe(false);
+            expect(seen).toEqual(['shoes', 'hat']);
+        });
+    });
+
+    it('supports startFrom: END to skip historical events', async () => {
+        await withUmaDbEventStore(async (eventStore) => {
+            const seen: string[] = [];
+
+            await eventStore.appendToStream<CartEvent>('cart-1', [
+                { type: 'ItemAdded', data: { productId: 'old-item', quantity: 1 } },
+            ]);
+
+            const consumer = eventStore.consumer<CartEvent>();
+            consumer.reactor(
+                reactor<CartEvent>({
+                    processorId: 'live-only-reactor',
+                    startFrom: 'END',
+                    checkpoints: inMemoryCheckpointer(),
+                    eachMessage: (ev) => {
+                        if (ev.type === 'ItemAdded') {
+                            seen.push(ev.data.productId);
+                        }
+                    },
+                }),
+            );
+
+            const running = consumer.start();
+            try {
+                await consumer.whenStarted();
+
+                await eventStore.appendToStream<CartEvent>('cart-2', [
+                    { type: 'ItemAdded', data: { productId: 'new-item', quantity: 1 } },
+                ]);
+
+                await consumer.whenCaughtUp({ timeout: 2000 });
+            } finally {
+                await consumer.stop();
+                await running;
+            }
+
+            expect(seen).toEqual(['new-item']);
         });
     });
 });

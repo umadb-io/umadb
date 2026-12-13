@@ -130,7 +130,7 @@ export function umaDbProjector<EventType extends Event = Event>(
                 await store.client.append([], {
                     trackingInfo: {
                         source: options.processorId,
-                        position: lastPosition,
+                        position: BigInt(lastPosition),
                     },
                 });
             }
@@ -165,7 +165,7 @@ export function umaDbPolicy<
             for (const ev of events) {
                 const trackingInfo = {
                     source,
-                    position: ev.metadata.globalPosition,
+                    position: BigInt(ev.metadata.globalPosition),
                 };
 
                 const result = await options.handle(ev, { ...context, downstream });

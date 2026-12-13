@@ -1,28 +1,39 @@
-import { randomUUID } from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {
-    assertExpectedVersionMatchesCurrent,
-    ExpectedVersionConflictError,
-    NO_CONCURRENCY_CHECK,
-    STREAM_DOES_NOT_EXIST,
-    STREAM_EXISTS,
     type AggregateStreamOptions,
     type AggregateStreamResult,
+    AnyMessage,
     type AppendToStreamOptions,
     type AppendToStreamResult,
+    assertExpectedVersionMatchesCurrent,
+    bigIntProcessorCheckpoint,
+    consumer as createEmmettConsumer,
     type Event,
     type EventStore,
     type ExpectedStreamVersion,
+    ExpectedVersionConflictError, inMemoryCheckpointer,
+    Message,
+    MessageConsumer,
+    MessageConsumerOptions,
+    NO_CONCURRENCY_CHECK,
+    parseBigIntProcessorCheckpoint,
+    projector, ProjectorOptions,
+    reactor, ReactorOptions,
     type ReadEvent,
     type ReadEventMetadataWithGlobalPosition,
     type ReadStreamOptions,
     type ReadStreamResult,
+    STREAM_DOES_NOT_EXIST,
+    STREAM_EXISTS,
+    subscriptionMessageSource,
+    unsupportedWorkflowProcessor,
 } from '@event-driven-io/emmett';
 import {
+    type AppendCondition, CancelledByUserError,
     Client,
-    IntegrityError,
-    type AppendCondition,
     type ClientOptions,
     type EventInput,
+    IntegrityError,
     type Query,
     type SequencedEvent,
     type SubscribeOptions,
@@ -61,12 +72,12 @@ export interface UmaDbEventStoreOptions {
     strictVersionCheck?: boolean;
 }
 
-export type UmaDbReadEventMetadata = ReadEventMetadataWithGlobalPosition<UmaDbStreamVersion>;
+export type UmaDbReadEventMetadata = ReadEventMetadataWithGlobalPosition;
 
 export type UmaDbAppendToStreamOptions<
     EventType extends Event = Event,
     EventPayloadType extends Event = EventType,
-> = AppendToStreamOptions<UmaDbStreamVersion, EventType, EventPayloadType> & {
+> = AppendToStreamOptions<EventType, EventPayloadType> & {
     /** Optional UmaDB upstream tracking info recorded atomically with the appended events. */
     trackingInfo?: TrackingInfoInput;
 };
@@ -102,7 +113,7 @@ export interface UmaDbEventStore extends EventStore<UmaDbReadEventMetadata> {
         streamName: string,
         events: EventType[],
         options?: UmaDbAppendToStreamOptions<EventType, EventPayloadType>,
-    ): Promise<AppendToStreamResult<UmaDbStreamVersion>>;
+    ): Promise<AppendToStreamResult>;
 
     /** Subscribes to live events from UmaDB, deserializing each into an Emmett `ReadEvent`. */
     subscribe<EventType extends Event = Event>(
@@ -177,7 +188,7 @@ export function getUmaDbEventStore(
     };
 
     const resolveReadBounds = <EventType extends Event, EventPayloadType extends Event>(
-        readOptions?: ReadStreamOptions<UmaDbStreamVersion, EventType, EventPayloadType>,
+        readOptions?: ReadStreamOptions<EventType, EventPayloadType>,
     ): { after?: bigint; to?: bigint; maxCount?: number } => {
         if (!readOptions) return {};
 
@@ -203,7 +214,7 @@ export function getUmaDbEventStore(
         EventPayloadType extends Event = EventType,
     >(
         streamName: string,
-        readOptions?: ReadStreamOptions<UmaDbStreamVersion, EventType, EventPayloadType>,
+        readOptions?: ReadStreamOptions<EventType, EventPayloadType>,
     ): Promise<ReadStreamResult<EventType, UmaDbReadEventMetadata>> => {
         const expectedStreamVersion = readOptions?.expectedStreamVersion;
         const { after, to, maxCount } = resolveReadBounds(readOptions);
@@ -263,7 +274,7 @@ export function getUmaDbEventStore(
             UmaDbReadEventMetadata,
             EventPayloadType
         >,
-    ): Promise<AggregateStreamResult<State, UmaDbStreamVersion>> => {
+    ): Promise<AggregateStreamResult<State>> => {
         const { evolve, initialState, read } = aggregateOptions;
         const readResult = await readStream<EventType, EventPayloadType>(streamName, read);
 
@@ -281,7 +292,7 @@ export function getUmaDbEventStore(
 
     const buildAppendCondition = async (
         streamName: string,
-        expectedStreamVersion: ExpectedStreamVersion<UmaDbStreamVersion> | undefined,
+        expectedStreamVersion: ExpectedStreamVersion | undefined,
     ): Promise<AppendCondition | undefined> => {
         const expected = expectedStreamVersion ?? NO_CONCURRENCY_CHECK;
         const query = streamQuery(streamName);
@@ -326,7 +337,7 @@ export function getUmaDbEventStore(
         streamName: string,
         events: EventType[],
         appendOptions?: UmaDbAppendToStreamOptions<EventType, EventPayloadType>,
-    ): Promise<AppendToStreamResult<UmaDbStreamVersion>> => {
+    ): Promise<AppendToStreamResult> => {
         const expected = appendOptions?.expectedStreamVersion;
         const trackingInfo = appendOptions?.trackingInfo;
         const condition = await buildAppendCondition(streamName, expected);
@@ -473,6 +484,65 @@ export function getUmaDbEventStore(
         return state.streamExists;
     };
 
+    const consumer = <ConsumerMessageType extends Message = AnyMessage>(
+        consumerOptions?: MessageConsumerOptions<ConsumerMessageType>,
+    ): MessageConsumer<ConsumerMessageType> => {
+        const source = subscriptionMessageSource<ConsumerMessageType, UmaDbReadEventMetadata>({
+            subscribe: ({ from, signal }) => ({
+                async *[Symbol.asyncIterator]() {
+                    let after: bigint | null = null;
+                    if (from === 'END') {
+                        after = await client.head();
+                    } else if (typeof from === 'object') {
+                        after = parseBigIntProcessorCheckpoint(from.lastCheckpoint);
+                    }
+
+                    const sub = await subscribe<ConsumerMessageType & Event>({ after });
+                    const onAbort = () => sub.cancel();
+                    signal.addEventListener('abort', onAbort, { once: true });
+
+                    try {
+                        for await (const ev of sub) {
+                            if (signal.aborted) break;
+                            yield ev;
+                        }
+                    } catch (err) {
+                        if (!(err instanceof CancelledByUserError && signal.aborted)) {
+                            throw err;
+                        }
+                    } finally {
+                        signal.removeEventListener('abort', onAbort);
+                        sub.cancel();
+                    }
+                },
+            }),
+            readLastMessageCheckpoint: async () => {
+                const head = await client.head();
+                return head !== null ? bigIntProcessorCheckpoint(head) : null;
+            },
+        });
+
+        return createEmmettConsumer({
+            ...consumerOptions,
+            source,
+            reactorFactory: (
+                opts: ReactorOptions<ConsumerMessageType, UmaDbReadEventMetadata>
+            ) =>
+                reactor({
+                    checkpoints: inMemoryCheckpointer(),
+                    ...opts,
+                }),
+            projectorFactory: (
+                opts: ProjectorOptions<ConsumerMessageType & Event, UmaDbReadEventMetadata>
+            ) =>
+                projector({
+                    checkpoints: inMemoryCheckpointer(),
+                    ...opts,
+                }),
+            workflowProcessorFactory: unsupportedWorkflowProcessor,
+        }) as unknown as MessageConsumer<ConsumerMessageType>;
+    };
+
     return {
         client,
         close: () => client.close(),
@@ -481,6 +551,7 @@ export function getUmaDbEventStore(
         appendToStream,
         streamExists,
         subscribe,
+        consumer,
         aggregateBoundary,
         appendToBoundary,
     };
@@ -514,7 +585,8 @@ export function deserializeUmaDbEvent<EventType extends Event>(
         messageId: seq.event.uuid ?? String(seq.position),
         streamName,
         streamPosition: seq.position,
-        globalPosition: seq.position,
+        globalPosition: seq.position.toString(),
+        checkpoint: bigIntProcessorCheckpoint(seq.position),
     };
 
     return {

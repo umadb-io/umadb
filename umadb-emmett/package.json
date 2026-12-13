@@ -23,18 +23,15 @@
     "test": "npm run build && vitest run"
   },
   "peerDependencies": {
-    "@event-driven-io/emmett": ">=0.40.0",
+    "@event-driven-io/emmett": ">=1.0.0-rc.1",
     "umadb": "^0.8.6"
   },
   "devDependencies": {
-    "@event-driven-io/emmett": "^0.42.5",
+    "@event-driven-io/emmett": "^1.0.0-rc.1",
     "@types/node": "^22.20.8",
     "typescript": "^5.9.3",
     "umadb": "^0.8.7",
     "vitest": "^5.1.2"
-  },
-  "overrides": {
-    "uuid": "^14.0.0"
   },
   "engines": {
     "node": ">=20"
