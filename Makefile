@@ -56,6 +56,7 @@ UVX ?= uvx@$(UV_VERSION)
 .PHONY: maturin-python-build
 .PHONY: maturin-python-build-release
 .PHONY: self-signed-cert
+.PHONY: request-and-verify-openssl-hybrid-key-exchange-group
 .PHONY: build-local-docker-arm64
 .PHONY: approve-umadb-ts-esbuild
 .PHONY: build-and-test-umadb-ts
@@ -515,13 +516,14 @@ test-umadb-python-examples-basic-usage:
 	  export UMADB_TLS_KEY=./server.key; \
 	  export UMADB_API_KEY=something-something; \
 	  cargo build --bin umadb; \
-	  cargo run --bin umadb -- --db-path=./uma-tmp.db & \
+	  ./target/debug/umadb --db-path=./uma-tmp.db & \
 	  pid=$$!; \
-	  trap "echo 'Cleaning up…'; kill -SIGINT $$pid 2>/dev/null || true; rm -f ./uma-tmp.db" EXIT; \
+	  trap "echo 'Cleaning up…'; kill -SIGINT $$pid 2>/dev/null || true; wait $$pid 2>/dev/null || true; rm -f ./uma-tmp.db" EXIT; \
 	  echo 'PID:' $$pid; \
 	  sleep 1; \
 	  $(UV) run python ./umadb-python/examples/basic_usage.py; \
 	  echo 'Python basic usage examples succeeded'; \
+	  $(MAKE) request-and-verify-openssl-hybrid-key-exchange-group ; \
 	}
 
 test-umadb-python-examples-pytest-fixtures:
@@ -533,7 +535,7 @@ test-umadb-python-unittests:
 self-signed-cert:
 	openssl req \
       -x509 \
-      -newkey rsa:4096 \
+      -newkey ed25519 \
       -keyout server.key \
       -out server.pem \
       -days 365 \
@@ -541,6 +543,19 @@ self-signed-cert:
       -subj "/CN=localhost" \
       -addext "basicConstraints = CA:FALSE" \
       -addext "subjectAltName = DNS:localhost,IP:127.0.0.1"
+
+request-and-verify-openssl-hybrid-key-exchange-group:
+	openssl s_client \
+      -connect localhost:50051 \
+      -servername localhost \
+      -tls1_3 \
+      -groups X25519MLKEM768 \
+      -CAfile server.pem \
+      -verify_return_error \
+      -brief </dev/null 2>&1 \
+      | tee /dev/stderr \
+      | grep -q "Negotiated TLS1.3 group: X25519MLKEM768" \
+      || { echo "ERROR: Expected 'Negotiated TLS1.3 group: X25519MLKEM768' in openssl output" >&2; exit 1; }
 
 build-local-docker-arm64:
 	make build-cross-umadb-aarch64-unknown-linux-gnu
